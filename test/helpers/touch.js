@@ -17,7 +17,7 @@
             // for testing in other touch-enabled browsers
             if ( !('ontouchstart' in window) ) {
                 tracker.setTracking( false );
-                OpenSeadragon.MouseTracker.subscribeEvents.push( 'touchstart', 'touchend' );
+                OpenSeadragon.MouseTracker.subscribeEvents.push('touchstart', 'touchend', 'touchmove');
                 tracker.setTracking( true );
             }
 
@@ -28,7 +28,7 @@
             // for testing in other touch-enabled browsers
             if ( !('ontouchstart' in window) ) {
                 tracker.setTracking( false );
-                ['touchstart', 'touchend'].forEach(function ( type ) {
+                ['touchstart', 'touchend', 'touchmove'].forEach(function (type) {
                     const index = OpenSeadragon.MouseTracker.subscribeEvents.indexOf( type );
                     if ( index > -1 ) {
                       OpenSeadragon.MouseTracker.subscribeEvents.splice( index, 1 );
@@ -59,6 +59,22 @@
             return newTouches.length === 1 ? newTouches[ 0 ] : newTouches;
         },
 
+        move: function (touch, x, y) {
+            const moved = createTouch(
+                target.offsetLeft + x,
+                target.offsetTop  + y,
+                touch.identifier
+            );
+
+            touches = touches.map(function (current) {
+                return current === touch ? moved : current;
+            });
+
+            const event = createTouchEvent('touchmove', [moved]);
+            target.dispatchEvent(event);
+            return moved;
+        },
+
         end: function ( changedTouches ) {
             if ( !$.isArray( changedTouches ) ) {
                 changedTouches = [ changedTouches ];
@@ -75,18 +91,19 @@
     };
 
     // ----------
-    function createTouch( x, y ) {
+    function createTouch(x, y, touchIdentifier) {
+        const id = touchIdentifier === undefined ? identifier++ : touchIdentifier;
         try {
             // new spec
             return new Touch({
-                identifier: identifier++,
+                identifier: id,
                 target: target,
                 pageX: target.offsetLeft + x,
                 pageY: target.offsetTop + y
             } );
         } catch (e) {
             // legacy
-            return document.createTouch( window, target, identifier++, x, y, x, y );
+            return document.createTouch(window, target, id, x, y, x, y);
         }
     }
 
