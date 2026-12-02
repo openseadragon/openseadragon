@@ -48,13 +48,13 @@
      * Manages WebGL context lifecycle, shaders, textures, framebuffers, and other WebGL resources.
      * @param {Object} options - Options for the context manager
      * @param {HTMLCanvasElement} options.renderingCanvas - The canvas element to use for WebGL context
-     * @param {Boolean} [options.unpackWithPremultipliedAlpha=false] - Whether to enable gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL
+     * @param {Boolean} [options.unpackWithPremultipliedAlpha=true] - Whether to premultiply alpha when uploading image and canvas tiles.
      * @param {Boolean} [options.imageSmoothingEnabled=true] - Whether image smoothing is enabled
      */
     class WebglContextManager {
         constructor(options) {
             this._renderingCanvas = options.renderingCanvas;
-            this._unpackWithPremultipliedAlpha = !!options.unpackWithPremultipliedAlpha;
+            this._unpackWithPremultipliedAlpha = options.unpackWithPremultipliedAlpha !== false;
             this._imageSmoothingEnabled = options.imageSmoothingEnabled !== undefined ? options.imageSmoothingEnabled : true;
             this._initShaderProgram = options.initShaderProgram;
 
@@ -651,7 +651,7 @@
     * @param {OpenSeadragon.Viewport} options.viewport - Reference to Viewer viewport.
     * @param {Element} options.element - Parent element.
     * @param {Number} [options.debugGridColor] - See debugGridColor in {@link OpenSeadragon.Options} for details.
-    * @param {Boolean} [options.unpackWithPremultipliedAlpha=true] - Whether to enable gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL when uploading textures.
+    * @param {Boolean} [options.unpackWithPremultipliedAlpha=true] - Whether to premultiply alpha when uploading image and canvas tiles.
     */
     OpenSeadragon.WebGLDrawer = class WebGLDrawer extends OpenSeadragon.DrawerBase{
         constructor(options){

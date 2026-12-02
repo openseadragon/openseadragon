@@ -856,7 +856,7 @@
  * @memberof OpenSeadragon
  * @property {Boolean} [unpackWithPremultipliedAlpha=true]
  *  Whether to premultiply color by alpha when uploading image or canvas tiles for blending.
- *  For ImageBitmap tiles, the alpha mode is set when creating the bitmap.
+ *  OpenSeadragon creates ImageBitmap tiles with premultiplied color. For bitmaps supplied by a tile source, set the alpha mode at creation.
  */
 
 /**
