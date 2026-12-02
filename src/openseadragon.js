@@ -854,8 +854,9 @@
 /**
  * @typedef {OpenSeadragon.BaseDrawerOptions} OpenSeadragon.WebGLDrawerOptions
  * @memberof OpenSeadragon
- * @property {Boolean} [unpackWithPremultipliedAlpha=false]
- *  Whether to enable gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL when uploading textures.
+ * @property {Boolean} [unpackWithPremultipliedAlpha=true]
+ *  Whether to premultiply color by alpha when uploading image or canvas tiles for blending.
+ *  For ImageBitmap tiles, the alpha mode is set when creating the bitmap.
  */
 
 /**

@@ -651,7 +651,7 @@
     * @param {OpenSeadragon.Viewport} options.viewport - Reference to Viewer viewport.
     * @param {Element} options.element - Parent element.
     * @param {Number} [options.debugGridColor] - See debugGridColor in {@link OpenSeadragon.Options} for details.
-    * @param {Boolean} [options.unpackWithPremultipliedAlpha=false] - Whether to enable gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL when uploading textures.
+    * @param {Boolean} [options.unpackWithPremultipliedAlpha=true] - Whether to enable gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL when uploading textures.
     */
     OpenSeadragon.WebGLDrawer = class WebGLDrawer extends OpenSeadragon.DrawerBase{
         constructor(options){
@@ -734,7 +734,8 @@
                 // If preloading has not caught up, getDataForRendering() still falls back to a synchronous
                 // build, so no frame is ever dropped waiting for a texture.
                 preloadCache: true,
-                unpackWithPremultipliedAlpha: false,
+                // The blend function expects premultiplied source colors.
+                unpackWithPremultipliedAlpha: true,
             };
         }
 

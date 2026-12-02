@@ -391,6 +391,41 @@
         });
 
         if (drawerType === 'webgl') {
+            QUnit.test('composites translucent image tiles over one another', async function(assert) {
+                createViewer({ blendTime: 0 });
+                function addImage(color) {
+                    const tile = document.createElement('canvas');
+                    tile.width = tile.height = 16;
+                    const ctx = tile.getContext('2d');
+                    ctx.fillStyle = color;
+                    ctx.fillRect(0, 0, tile.width, tile.height);
+
+                    return new Promise((resolve, reject) => {
+                        viewer.addTiledImage({
+                            tileSource: { type: 'image', url: tile.toDataURL(), buildPyramid: false },
+                            error: reject,
+                            success: ({item}) => {
+                                item.addHandler('fully-loaded-change', function loaded(event) {
+                                    if (event.fullyLoaded) {
+                                        item.removeHandler('fully-loaded-change', loaded);
+                                        resolve();
+                                    }
+                                });
+                            }
+                        });
+                    });
+                }
+
+                await addImage('red');
+                await addImage('rgba(0, 255, 0, 0.5)');
+                viewer.drawer.draw([viewer.world.getItemAt(0), viewer.world.getItemAt(1)]);
+                const ctx = viewer.drawer.context;
+                const pixel = ctx.getImageData(ctx.canvas.width / 2, ctx.canvas.height / 2, 1, 1).data;
+                assert.ok(Math.abs(pixel[0] - 127) <= 1 && Math.abs(pixel[1] - 128) <= 1 &&
+                    pixel[2] === 0 && pixel[3] === 255,
+                    'Half-transparent green over opaque red: ' + Array.from(pixel));
+            });
+
             // ----------
             QUnit.test('accepts imageBitmap tile data', function(assert) {
                 const done = assert.async();
