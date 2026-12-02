@@ -296,6 +296,21 @@
         assert.equal(source3DescendingSizeOrder.getTileUrl(2, 0, 0), "http://example.com/identifier/0,0,512,512/512,512/0/default.jpg");
     });
 
+    QUnit.test('Rounded sizes end at the last tile row', function(assert) {
+        const source = getSource({
+            '@context': 'http://iiif.io/api/image/3/context.json',
+            id,
+            profile: 'level1',
+            width: 2048,
+            height: 2049,
+            tiles: [{ width: 256, scaleFactors: [1, 2] }],
+            sizes: [{ width: 1024, height: 1024 }]
+        });
+        const nearBottom = new OpenSeadragon.Point(0.5, 1 / source.aspectRatio - 0.0001);
+        assert.deepEqual(source.getTileAtPoint(0, nearBottom), new OpenSeadragon.Point(2, 3));
+        assert.deepEqual(source.getTileAtPoint(1, nearBottom), new OpenSeadragon.Point(4, 8));
+    });
+
     QUnit.test('IIIFTileSource ignores an empty sizes array', function( assert ) {
         const source = getSource(infoJson2level1EmptySizes);
         const reference = getSource(infoJson2level1);
