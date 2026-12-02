@@ -69,8 +69,11 @@
 
         assertPoint(assert, original.apply(Math.floor), -2, 2, 'floor each component');
         assertPoint(assert, original, -1.2, 2.8, 'apply leaves the input intact');
-        assert.strictEqual(new Point(1.239, -2.789).toString(), '(1.24,-2.79)',
-            'string representation rounds to two decimal places');
+        assert.strictEqual(
+            new Point(1.239, -2.789).toString(),
+            '(1.24,-2.79)',
+            'string representation rounds to two decimal places'
+        );
     });
 
     QUnit.test('right-angle rotations normalize turns and respect the pivot', function (assert) {
@@ -91,4 +94,4 @@
         assert.ok(Math.abs(rotated.x - Math.SQRT1_2) < 1e-12, 'x is sqrt(2)/2');
         assert.ok(Math.abs(rotated.y - Math.SQRT1_2) < 1e-12, 'y is sqrt(2)/2');
     });
-}());
+})();
