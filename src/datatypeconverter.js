@@ -149,6 +149,9 @@ class WeightedGraph {
     }
 }
 
+// WebGL ignores UNPACK_PREMULTIPLY_ALPHA_WEBGL for ImageBitmap uploads, so set the alpha format at decode time.
+const imageBitmapOptions = { colorSpaceConversion: 'none', premultiplyAlpha: 'premultiply' };
+
 let _imageConversionWorker;
 // 'untried' | 'ready' | 'unavailable' - once 'unavailable' we never try again, since the usual causes
 // (no Worker support, a Content-Security-Policy that forbids blob: workers) do not change mid-session.
@@ -263,19 +266,20 @@ function getIBWorker() {
     }
 
     const code = `
+const imageBitmapOptions = ${JSON.stringify(imageBitmapOptions)};
 self.onmessage = async (e) => {
   const { id, op, } = e.data;
   let error;
   try {
     if (op === 'decodeFromBlob') {
-      const bmp = await createImageBitmap(e.data.blob, { colorSpaceConversion: 'none' });
+      const bmp = await createImageBitmap(e.data.blob, imageBitmapOptions);
       postMessage({ id, ok: true, bmp }, [bmp]);
       return;
     }
     if (op === 'decodeFromBytes') {
       const u8 = new Uint8Array(e.data.bytes);
       const b  = new Blob([u8], { type: e.data.mime || '' });
-      const bmp = await createImageBitmap(b, { colorSpaceConversion: 'none' });
+      const bmp = await createImageBitmap(b, imageBitmapOptions);
       postMessage({ id, ok: true, bmp }, [bmp]);
       return;
     }
@@ -283,7 +287,7 @@ self.onmessage = async (e) => {
       const res = await fetch(e.data.url, e.data.setup);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const b = await res.blob();
-      const bmp = await createImageBitmap(b, { colorSpaceConversion: 'none' });
+      const bmp = await createImageBitmap(b, imageBitmapOptions);
       postMessage({ id, ok: true, bmp }, [bmp]);
       return;
     }
@@ -533,7 +537,7 @@ OpenSeadragon.DataTypeConverter = class DataTypeConverter {
             if (!$.supportsAsync) {
                 return reject("Not supported in sync mode!");
             }
-            const decodeOnMainThread = () => createImageBitmap(blob, { colorSpaceConversion: 'none' });
+            const decodeOnMainThread = () => createImageBitmap(blob, imageBitmapOptions);
             if (canUseWorker()) {
                 // The worker may die between the check above and the reply; fall back rather than lose the
                 // tile. A timeout falls back too: the blob is already downloaded, so tile retries never
@@ -562,7 +566,7 @@ OpenSeadragon.DataTypeConverter = class DataTypeConverter {
         }, 1, 2);
 
         this.learn("image", "imageBitmap", (tile, img) => {
-            return createImageBitmap(img, { colorSpaceConversion: 'none' });
+            return createImageBitmap(img, imageBitmapOptions);
         }, 1, 2);
         this.learn("image", "context2d", canvasContextCreator, 1, 2);
 
@@ -583,7 +587,7 @@ OpenSeadragon.DataTypeConverter = class DataTypeConverter {
             if (!bmp || !bmp.width || !bmp.height) {
                 return $.Promise.reject(new Error("Cannot copy a closed or empty ImageBitmap!"));
             }
-            return createImageBitmap(bmp, { colorSpaceConversion: 'none' });
+            return createImageBitmap(bmp, imageBitmapOptions);
         }, 1, 1);
         /**
          * Free up canvas memory
@@ -914,7 +918,7 @@ $.converter.learn("__private__imageUrl", "imageBitmap", (tile, url) => new $.Pro
                 throw new Error(`HTTP ${res.status} loading ${url}`);
             }
             return res.blob();
-        }).then(blob => createImageBitmap(blob, { colorSpaceConversion: 'none' }));
+        }).then(blob => createImageBitmap(blob, imageBitmapOptions));
 
     if (canUseWorker()) {
         url = new URL(url, location.href).href;

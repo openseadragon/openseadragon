@@ -391,6 +391,89 @@
         });
 
         if (drawerType === 'webgl') {
+            QUnit.test('composites translucent image tiles over one another', async function(assert) {
+                createViewer({ blendTime: 0 });
+                function addImage(color) {
+                    const tile = document.createElement('canvas');
+                    tile.width = tile.height = 16;
+                    const ctx = tile.getContext('2d');
+                    ctx.fillStyle = color;
+                    ctx.fillRect(0, 0, tile.width, tile.height);
+
+                    return new Promise((resolve, reject) => {
+                        viewer.addTiledImage({
+                            tileSource: { type: 'image', url: tile.toDataURL(), buildPyramid: false },
+                            error: reject,
+                            success: ({item}) => {
+                                item.addHandler('fully-loaded-change', function loaded(event) {
+                                    if (event.fullyLoaded) {
+                                        item.removeHandler('fully-loaded-change', loaded);
+                                        resolve();
+                                    }
+                                });
+                            }
+                        });
+                    });
+                }
+
+                await addImage('red');
+                await addImage('rgba(0, 255, 0, 0.5)');
+                viewer.drawer.draw([viewer.world.getItemAt(0), viewer.world.getItemAt(1)]);
+                const ctx = viewer.drawer.context;
+                const pixel = ctx.getImageData(ctx.canvas.width / 2, ctx.canvas.height / 2, 1, 1).data;
+                assert.ok(Math.abs(pixel[0] - 127) <= 1 && Math.abs(pixel[1] - 128) <= 1 &&
+                    pixel[2] === 0 && pixel[3] === 255,
+                    'Half-transparent green over opaque red: ' + Array.from(pixel));
+            });
+
+            QUnit.test('uploads decoded ImageBitmap tiles with premultiplied color', async function(assert) {
+                if (typeof createImageBitmap !== 'function') {
+                    assert.expect(0);
+                    return;
+                }
+                createViewer();
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 1;
+                const context = canvas.getContext('2d');
+                context.fillStyle = 'rgba(0, 255, 0, 0.5)';
+                context.fillRect(0, 0, 1, 1);
+                const image = new Image();
+                await new Promise((resolve, reject) => {
+                    image.onload = resolve;
+                    image.onerror = reject;
+                    image.src = canvas.toDataURL();
+                });
+
+                // Browsers may choose straight alpha when the bitmap's alpha mode is unspecified.
+                const createBitmap = window.createImageBitmap;
+                let bitmap;
+                try {
+                    window.createImageBitmap = (source, options) =>
+                        createBitmap.call(window, source, Object.assign({ premultiplyAlpha: 'none' }, options));
+                    bitmap = await OpenSeadragon.converter.convert({}, image, 'image', 'imageBitmap');
+                } finally {
+                    window.createImageBitmap = createBitmap;
+                }
+
+                const manager = viewer.drawer._glContext;
+                const gl = manager.getContext();
+                const texture = manager.createTexture(bitmap);
+                const previousFramebuffer = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+                const framebuffer = gl.createFramebuffer();
+                try {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+                    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+                    const pixel = new Uint8Array(4);
+                    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+                    assert.deepEqual(Array.from(pixel), [0, 128, 0, 128], 'The uploaded bitmap is ready for premultiplied blending.');
+                } finally {
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, previousFramebuffer);
+                    gl.deleteFramebuffer(framebuffer);
+                    gl.deleteTexture(texture);
+                    bitmap.close();
+                }
+            });
+
             // ----------
             QUnit.test('accepts imageBitmap tile data', function(assert) {
                 const done = assert.async();
