@@ -130,6 +130,10 @@
 
         this.elementWrapper = document.createElement('div');
         this.element = options.element;
+        // Save the source parent before wrapping so destroy() can preserve
+        // existing DOM elements between pages.
+        this.element.prevElementParent = this.element.parentNode;
+        this.element.prevNextSibling = this.element.nextSibling;
         this.elementWrapper.appendChild(this.element);
 
         if (this.element.id) {
@@ -213,13 +217,13 @@
                 element.parentNode.removeChild(element);
                 //this should allow us to preserve overlays when required between
                 //pages
-                if (element.prevElementParent) {
-                    style.display = 'none';
-                    //element.prevElementParent.insertBefore(
-                    //    element,
-                    //    element.prevNextSibling
+                if (this.element.prevElementParent) {
+                    this.element.style.display = 'none';
+                    //this.element.prevElementParent.insertBefore(
+                    //    this.element,
+                    //    this.element.prevNextSibling
                     //);
-                    document.body.appendChild(element);
+                    document.body.appendChild(this.element);
                 }
             }
 
@@ -253,9 +257,6 @@
         drawHTML: function(container, viewport) {
             const element = this.elementWrapper;
             if (element.parentNode !== container) {
-                //save the source parent for later if we need it
-                element.prevElementParent = element.parentNode;
-                element.prevNextSibling = element.nextSibling;
                 container.appendChild(element);
 
                 // have to set position before calculating size, fix #1116
