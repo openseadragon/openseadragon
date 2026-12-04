@@ -418,29 +418,7 @@ $.extend( $.IIIFTileSource.prototype, $.TileSource.prototype, /** @lends OpenSea
 
         // Use supplied list of scaled resolution sizes if these exist
         if( this.levelSizes ) {
-
-            const validPoint = point.x >= 0 && point.x <= 1 &&
-                             point.y >= 0 && point.y <= 1 / this.aspectRatio;
-            $.console.assert(validPoint, "[TileSource.getTileAtPoint] must be called with a valid point.");
-
-            const widthScaled = this.levelSizes[level].width;
-            const pixelX = point.x * widthScaled;
-            const pixelY = point.y * widthScaled;
-
-            let x = Math.floor(pixelX / this.getTileWidth(level));
-            let y = Math.floor(pixelY / this.getTileHeight(level));
-
-            // When point.x == 1 or point.y == 1 / this.aspectRatio we want to
-            // return the last tile of the row/column
-            if (point.x >= 1) {
-                x = this.getNumTiles(level).x - 1;
-            }
-            const EPSILON = 1e-15;
-            if (point.y >= 1 / this.aspectRatio - EPSILON) {
-                y = this.getNumTiles(level).y - 1;
-            }
-
-            return new $.Point(x, y);
+            return this._getTileAtPoint(level, point, this.levelSizes[level].width);
         }
 
         // Otherwise call default TileSource->getTileAtPoint() function
