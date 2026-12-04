@@ -1530,4 +1530,50 @@
         viewer.open( '/test/data/testpattern.dzi' );
     } );
 
+
+    // ----------
+    QUnit.test('Viewer: pinch rotate turns by the angle the touch points turned', function (assert) {
+        const done = assert.async();
+        const tracker = viewer.innerTracker;
+        const centre = { x: 300, y: 300 };
+        const radius = 60;
+
+        function pointAt(side, degrees) {
+            const radians = degrees * Math.PI / 180;
+            return [centre.x + side * radius * Math.cos(radians), centre.y + side * radius * Math.sin(radians)];
+        }
+
+        function twist(toDegrees, isFirstStill) {
+            TouchUtil.reset();
+            let touches = TouchUtil.start(pointAt(1, 0), pointAt(-1, 0));
+            for (let step = 1; step <= 9; step++) {
+                const degrees = toDegrees * step / 9;
+                if (!isFirstStill) {
+                    touches[0] = TouchUtil.move(touches[0], ...pointAt(1, degrees));
+                }
+                touches[1] = TouchUtil.move(touches[1], ...pointAt(-1, degrees));
+            }
+            TouchUtil.end(touches[1]);
+            TouchUtil.end(touches[0]);
+        }
+
+        viewer.gestureSettingsTouch.pinchRotate = true;
+        viewer.addOnceHandler('open', function () {
+            TouchUtil.initTracker(tracker);
+
+            twist(90);
+            assert.equal(Math.round(viewer.viewport.getRotation(true)), 90,
+                'Both touch points turning 90 degrees about their centre turns the view 90 degrees');
+
+            viewer.viewport.setRotation(0, true);
+            twist(-60, true);
+            assert.equal(Math.round(viewer.viewport.getRotation(true)), -30,
+                'One touch point still while the other turns 60 degrees about the centre turns the view by the 30 degrees the line between them turned');
+
+            TouchUtil.resetTracker(tracker);
+            done();
+        });
+        viewer.open('/test/data/testpattern.dzi');
+    });
+
 } )();
