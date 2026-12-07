@@ -110,6 +110,79 @@
         }
     });
 
+    QUnit.test('Global overlays with existing elements in sequenceMode', function(assert) {
+        const done = assert.async();
+        const existingOverlay = $('<div id="existing-global-overlay">overlay</div>')
+            .appendTo('#qunit-fixture')[0];
+
+        viewer = OpenSeadragon({
+            id: 'example-overlays',
+            prefixUrl: '/build/openseadragon/images/',
+            sequenceMode: true,
+            tileSources: ['/test/data/testpattern.dzi', '/test/data/testpattern.dzi'],
+            springStiffness: 100,
+            overlays: [{
+                x: 0.1,
+                y: 0.4,
+                width: 0.09,
+                height: 0.09,
+                id: 'existing-global-overlay'
+            }]
+        });
+        viewer.addHandler('open', openHandler);
+
+        function openHandler() {
+            viewer.removeHandler('open', openHandler);
+
+            assert.strictEqual(viewer.currentOverlays.length, 1, "Global overlay should be open.");
+            assert.strictEqual(
+                viewer.currentOverlays[0].element,
+                existingOverlay,
+                "Existing DOM element should be used on initial page."
+            );
+
+            viewer.addHandler('open', openPageHandler);
+            viewer.goToPage(1);
+        }
+
+        function openPageHandler() {
+            viewer.removeHandler('open', openPageHandler);
+
+            assert.strictEqual(viewer.currentOverlays.length, 1, "Global overlay should re-open after page switch.");
+            assert.strictEqual(
+                viewer.currentOverlays[0].element,
+                existingOverlay,
+                "Existing DOM element should be preserved across sequenceMode page switch."
+            );
+            assert.strictEqual(
+                document.getElementById('existing-global-overlay'),
+                existingOverlay,
+                "Existing DOM element should remain in the document."
+            );
+            assert.notStrictEqual(
+                existingOverlay.style.display,
+                'none',
+                "Existing DOM element should be visible after page switch."
+            );
+
+            viewer.addHandler('close', closeHandler);
+            viewer.close();
+        }
+
+        function closeHandler() {
+            viewer.removeHandler('close', closeHandler);
+
+            assert.strictEqual(
+                existingOverlay.style.display,
+                'none',
+                "Existing DOM element should be hidden when viewer closes."
+            );
+            $(existingOverlay).remove();
+
+            done();
+        }
+    });
+
     QUnit.test('Page Overlays via viewer options', function(assert) {
         const done = assert.async();
         viewer = OpenSeadragon({
