@@ -42,6 +42,13 @@
 
     });
 
+    QUnit.test('Rounded levels end at the last tile', function(assert) {
+        test.parseIIP('Max-size:2049 2049\r\nTile-size:256 256\r\nResolution-number:2\r\nResolutions:1024 1024,2049 2049\r\n');
+        const corner = new OpenSeadragon.Point(0.9999, 0.9999);
+        assert.deepEqual(test.getTileAtPoint(0, corner), new OpenSeadragon.Point(3, 3));
+        assert.deepEqual(test.getTileAtPoint(1, corner), new OpenSeadragon.Point(8, 8));
+    });
+
     QUnit.test('IIPTileSource tile URLs', function(assert) {
 
         // Basic tile URLs
