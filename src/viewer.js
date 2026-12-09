@@ -4151,6 +4151,8 @@ function onCanvasPinch( event ) {
         center: event.center,
         lastDistance: event.lastDistance,
         distance: event.distance,
+        lastAngle: event.lastAngle,
+        angle: event.angle,
         shift: event.shift,
         originalEvent: event.originalEvent,
         preventDefaultPanAction: false,
@@ -4172,6 +4174,8 @@ function onCanvasPinch( event ) {
      * @property {OpenSeadragon.Point} center - The center point of the two pinch contact points relative to the tracked element.
      * @property {Number} lastDistance - The previous distance between the two pinch contact points in CSS pixels.
      * @property {Number} distance - The distance between the two pinch contact points in CSS pixels.
+     * @property {Number} lastAngle - The previous angle of the line from the second to the first pinch contact point, in degrees.
+     * @property {Number} angle - The angle of the line from the second to the first pinch contact point, in degrees.
      * @property {Boolean} shift - True if the shift key was pressed during this event.
      * @property {Object} originalEvent - The original DOM event.
      * @property {Boolean} preventDefaultPanAction - Set to true to prevent default pinch to pan behaviour. Default: false.
@@ -4203,13 +4207,10 @@ function onCanvasPinch( event ) {
             this.viewport.applyConstraints();
         }
         if ( gestureSettings.pinchRotate && !canvasPinchEventArgs.preventDefaultRotateAction ) {
-            // Pinch rotate
-            const angle1 = Math.atan2(event.gesturePoints[0].currentPos.y - event.gesturePoints[1].currentPos.y,
-                event.gesturePoints[0].currentPos.x - event.gesturePoints[1].currentPos.x);
-            const angle2 = Math.atan2(event.gesturePoints[0].lastPos.y - event.gesturePoints[1].lastPos.y,
-                event.gesturePoints[0].lastPos.x - event.gesturePoints[1].lastPos.x);
+            // Pinch rotate, by the turn of the line between the two contact points since the last pinch event
+            const angleDelta = $.positiveModulo(event.angle - event.lastAngle + 180, 360) - 180;
             centerPt = this.viewport.pointFromPixel( event.center, true );
-            this.viewport.rotateTo(this.viewport.getRotation(true) + ((angle1 - angle2) * (180 / Math.PI)), centerPt, true);
+            this.viewport.rotateTo(this.viewport.getRotation(true) + angleDelta, centerPt, true);
         }
     }
 }
