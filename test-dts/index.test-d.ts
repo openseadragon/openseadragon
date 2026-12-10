@@ -72,6 +72,11 @@ viewer.world.addHandler("add-item", (ev) => {
 
 // TiledImage
 viewer.addTiledImage({ tileSource: { width: 800, height: 600, tileSize: 256 } });
+viewer.addTiledImage({
+    tileSource: "https://example.com/iiif/abc/info.json",
+    tileSourceOptions: { tileQuality: "gray" },
+});
+viewer.open([{ tileSource: "https://example.com/iiif/abc/info.json", tileSourceOptions: { tileQuality: "gray" } }]);
 const item = viewer.world.getItemAt(0);
 if (item) {
     expectType<OpenSeadragon.Rect>(item.getBounds());
