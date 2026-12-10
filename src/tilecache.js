@@ -856,7 +856,7 @@
                     return true;
                 }
             }
-            $.console.warn('[CacheRecord.removeTile] trying to remove unknown tile', tile);
+            $.console.warn('[CacheRecord.removeTile] trying to remove unknown tile', tile.toString());
             return false;
         }
 
