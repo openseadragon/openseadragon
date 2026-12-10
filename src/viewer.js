@@ -1834,6 +1834,12 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
      *      property sufficient for being able to determine tileSource
      *      implementation. If the object has a property which is a function
      *      named 'getTileUrl', it is treated as a custom TileSource.
+     * @property {Object} [options.tileSourceOptions] Only used when options.tileSource is a URL:
+     * options passed to the constructor of the tile source created from the data at the URL.
+     * They override the values read from the data (for example an info.json), and can set
+     * options of a specific tile source class, such as tileQuality for the
+     * {@link OpenSeadragon.IIIFTileSource}. For other kinds of options.tileSource, set
+     * these options on the tile source itself.
      * @property {Number} [options.index] The index of the item. Added on top of
      * all other items if not specified.
      * @property {Boolean} [options.replace=false] If true, the item at options.index will be
@@ -2203,6 +2209,7 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                         ajaxWithCredentials: this.ajaxWithCredentials,
                         ajaxHeaders: $.extend({}, this.ajaxHeaders, options.ajaxHeaders),
                         splitHashDataForPost: this.splitHashDataForPost,
+                        tileSourceOptions: options.tileSourceOptions,
                     });
                     waitUntilReady(tileSource, tileSource);
                 } else if ($.isPlainObject(tileSource) || tileSource.nodeType) {

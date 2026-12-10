@@ -491,6 +491,7 @@ declare namespace OpenSeadragon {
         ajaxWithCredentials?: string | boolean;
         ajaxHeaders?: object;
         splitHashDataForPost?: boolean;
+        tileSourceOptions?: object;
         width?: number;
         height?: number;
         tileSize?: number;
@@ -1792,6 +1793,7 @@ declare namespace OpenSeadragon {
 
     interface TileSourceSpecifier extends ImageOptions {
         tileSource: string | object;
+        tileSourceOptions?: object;
     }
 
     interface SimpleImageOptions extends ImageOptions {

@@ -52,6 +52,12 @@
  *      First occurrence of '#' in the options.url is used to split URL
  *      and the latter part is treated as POST data (applies to getImageInfo(...))
  *      Does not work if getImageInfo() is overridden and used (see the options description)
+ * @property {Object} [options.tileSourceOptions]
+ *      Options for the tile source created from the data at options.url, passed to its
+ *      constructor. They override the values read from the data (for example an info.json),
+ *      so they can also set options of a specific tile source class, such as
+ *      tileQuality for the {@link OpenSeadragon.IIIFTileSource}.
+ *      Does not work if getImageInfo() is overridden and used (see the options description)
  * @property {Number} [options.width]
  *      Width of the source image at max resolution in pixels.
  * @property {Number} [options.height]
@@ -497,6 +503,8 @@ $.TileSource.prototype = {
             }
 
             options = $TileSource.prototype.configure.apply( _this, [ data, url, postData ]);
+            // the caller's options win over the values read from the data
+            $.extend( options, _this.tileSourceOptions );
             if (options.ajaxWithCredentials === undefined) {
                 options.ajaxWithCredentials = _this.ajaxWithCredentials;
             }
