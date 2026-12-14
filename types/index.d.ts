@@ -2373,6 +2373,8 @@ declare namespace OpenSeadragon {
         center: Point;
         lastDistance: number;
         distance: number;
+        lastAngle: number;
+        angle: number;
         shift: boolean;
         preventDefaultPanAction: boolean;
         preventDefaultZoomAction: boolean;
@@ -2823,6 +2825,8 @@ declare namespace OpenSeadragon {
         center: Point;
         lastDistance: number;
         distance: number;
+        lastAngle: number;
+        angle: number;
         shift: boolean;
         /** @deprecated Use `pointerType` and/or `originalEvent` instead */
         isTouchEvent: boolean;

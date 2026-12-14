@@ -281,6 +281,8 @@
             currentPinchDist:      0,
             lastPinchCenter:       null,
             currentPinchCenter:    null,
+            lastPinchAngle:        0,
+            currentPinchAngle:     0,
 
             // Tracking for drag
             sentDragEvent:         false
@@ -896,6 +898,11 @@
          *      The previous distance between the two pinch contact points in CSS pixels.
          * @param {Number} event.distance
          *      The distance between the two pinch contact points in CSS pixels.
+         * @param {Number} event.lastAngle
+         *      The previous angle of the line from the second to the first pinch contact point, in degrees.
+         * @param {Number} event.angle
+         *      The angle of the line from the second to the first pinch contact point, in degrees.
+         *      It is continuous over the gesture, not wrapped to ±180, so angle - lastAngle is the turn since the previous pinch event.
          * @param {Boolean} event.shift
          *      True if the shift key was pressed during this event.
          * @param {Object} event.originalEvent
@@ -1764,6 +1771,14 @@
      */
     function getCenterPoint( point1, point2 ) {
         return new $.Point( ( point1.x + point2.x ) / 2, ( point1.y + point2.y ) / 2 );
+    }
+
+    /**
+     * @private
+     * @inner
+     */
+    function getPinchAngle(point1, point2) {
+        return Math.atan2(point1.y - point2.y, point1.x - point2.x) * 180 / Math.PI;
     }
 
 
@@ -3360,6 +3375,7 @@
                     delegate.pinchGPoints = pointsList.asArray();
                     delegate.lastPinchDist = delegate.currentPinchDist = delegate.pinchGPoints[ 0 ].currentPos.distanceTo( delegate.pinchGPoints[ 1 ].currentPos );
                     delegate.lastPinchCenter = delegate.currentPinchCenter = getCenterPoint( delegate.pinchGPoints[ 0 ].currentPos, delegate.pinchGPoints[ 1 ].currentPos );
+                    delegate.lastPinchAngle = delegate.currentPinchAngle = getPinchAngle(delegate.pinchGPoints[0].currentPos, delegate.pinchGPoints[1].currentPos);
                 }
             }
         } else {
@@ -3585,6 +3601,7 @@
                         delegate.pinchGPoints = pointsList.asArray();
                         delegate.lastPinchDist = delegate.currentPinchDist = delegate.pinchGPoints[ 0 ].currentPos.distanceTo( delegate.pinchGPoints[ 1 ].currentPos );
                         delegate.lastPinchCenter = delegate.currentPinchCenter = getCenterPoint( delegate.pinchGPoints[ 0 ].currentPos, delegate.pinchGPoints[ 1 ].currentPos );
+                        delegate.lastPinchAngle = delegate.currentPinchAngle = getPinchAngle(delegate.pinchGPoints[0].currentPos, delegate.pinchGPoints[1].currentPos);
                     }
                 }
             } else {
@@ -3739,11 +3756,15 @@
             if ( tracker.pinchHandler && gPoint.type === 'touch' &&
                                 !eventInfo.preventGesture && !eventInfo.defaultPrevented ) {
                 delta = delegate.pinchGPoints[ 0 ].currentPos.distanceTo( delegate.pinchGPoints[ 1 ].currentPos );
-                if ( delta !== delegate.currentPinchDist ) {
+                const angleTurn = $.positiveModulo(getPinchAngle(delegate.pinchGPoints[0].currentPos, delegate.pinchGPoints[1].currentPos) - delegate.currentPinchAngle + 180, 360) - 180;
+                const angle = delegate.currentPinchAngle + angleTurn;
+                if (delta !== delegate.currentPinchDist || angle !== delegate.currentPinchAngle) {
                     delegate.lastPinchDist = delegate.currentPinchDist;
                     delegate.currentPinchDist = delta;
                     delegate.lastPinchCenter = delegate.currentPinchCenter;
                     delegate.currentPinchCenter = getCenterPoint( delegate.pinchGPoints[ 0 ].currentPos, delegate.pinchGPoints[ 1 ].currentPos );
+                    delegate.lastPinchAngle = delegate.currentPinchAngle;
+                    delegate.currentPinchAngle = angle;
                     tracker.pinchHandler(
                         {
                             eventSource:          tracker,
@@ -3753,6 +3774,8 @@
                             center:               getPointRelativeToAbsolute( delegate.currentPinchCenter, tracker.element ),
                             lastDistance:         delegate.lastPinchDist,
                             distance:             delegate.currentPinchDist,
+                            lastAngle:            delegate.lastPinchAngle,
+                            angle:                delegate.currentPinchAngle,
                             shift:                eventInfo.originalEvent.shiftKey,
                             originalEvent:        eventInfo.originalEvent,
                             userData:             tracker.userData
