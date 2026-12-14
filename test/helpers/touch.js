@@ -45,10 +45,7 @@
             const newTouches = [];
 
             for ( let i = 0; i < arguments.length; i++ ) {
-                touch = createTouch(
-                    target.offsetLeft + arguments[ i ][ 0 ],
-                    target.offsetTop  + arguments[ i ][ 1 ]
-                );
+                touch = createTouch(arguments[i][0], arguments[i][1]);
 
                 touches.push( touch );
                 newTouches.push( touch );
@@ -60,11 +57,7 @@
         },
 
         move: function (touch, x, y) {
-            const moved = createTouch(
-                target.offsetLeft + x,
-                target.offsetTop  + y,
-                touch.identifier
-            );
+            const moved = createTouch(x, y, touch.identifier);
 
             touches = touches.map(function (current) {
                 return current === touch ? moved : current;
@@ -93,17 +86,24 @@
     // ----------
     function createTouch(x, y, touchIdentifier) {
         const id = touchIdentifier === undefined ? identifier++ : touchIdentifier;
+        const bounds = target.getBoundingClientRect();
+        const clientX = bounds.left + x;
+        const clientY = bounds.top + y;
+        const pageX = clientX + window.scrollX;
+        const pageY = clientY + window.scrollY;
         try {
             // new spec
             return new Touch({
                 identifier: id,
                 target: target,
-                pageX: target.offsetLeft + x,
-                pageY: target.offsetTop + y
+                clientX: clientX,
+                clientY: clientY,
+                pageX: pageX,
+                pageY: pageY
             } );
         } catch (e) {
             // legacy
-            return document.createTouch(window, target, id, x, y, x, y);
+            return document.createTouch(window, target, id, pageX, pageY, clientX, clientY);
         }
     }
 

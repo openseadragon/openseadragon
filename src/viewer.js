@@ -4175,7 +4175,7 @@ function onCanvasPinch( event ) {
      * @property {Number} lastDistance - The previous distance between the two pinch contact points in CSS pixels.
      * @property {Number} distance - The distance between the two pinch contact points in CSS pixels.
      * @property {Number} lastAngle - The previous angle of the line from the second to the first pinch contact point, in degrees.
-     * @property {Number} angle - The angle of the line from the second to the first pinch contact point, in degrees.
+     * @property {Number} angle - The angle of the line from the second to the first pinch contact point, in degrees. It is continuous over the gesture, not wrapped to ±180, so angle - lastAngle is the turn since the previous pinch event.
      * @property {Boolean} shift - True if the shift key was pressed during this event.
      * @property {Object} originalEvent - The original DOM event.
      * @property {Boolean} preventDefaultPanAction - Set to true to prevent default pinch to pan behaviour. Default: false.
@@ -4187,12 +4187,18 @@ function onCanvasPinch( event ) {
 
     if ( this.viewport ) {
         let gestureSettings = this.gestureSettingsByDeviceType( event.pointerType );
+        const center = event.center.clone();
+        const lastCenter = event.lastCenter.clone();
+        if (this.viewport.flipped) {
+            const containerWidth = this.viewport.getContainerSize().x;
+            center.x = containerWidth - center.x;
+            lastCenter.x = containerWidth - lastCenter.x;
+        }
         if ( gestureSettings.pinchToZoom &&
                     (!canvasPinchEventArgs.preventDefaultPanAction || !canvasPinchEventArgs.preventDefaultZoomAction) ) {
-            centerPt = this.viewport.pointFromPixel( event.center, true );
             if ( gestureSettings.zoomToRefPoint && !canvasPinchEventArgs.preventDefaultPanAction ) {
-                lastCenterPt = this.viewport.pointFromPixel( event.lastCenter, true );
-                panByPt = lastCenterPt.minus( centerPt );
+                lastCenterPt = this.viewport.pointFromPixel(lastCenter, true);
+                panByPt = lastCenterPt.minus(this.viewport.pointFromPixel(center, true));
                 if( !this.panHorizontal ) {
                     panByPt.x = 0;
                 }
@@ -4201,16 +4207,17 @@ function onCanvasPinch( event ) {
                 }
                 this.viewport.panBy(panByPt, true);
             }
-            if ( !canvasPinchEventArgs.preventDefaultZoomAction ) {
+            if (!canvasPinchEventArgs.preventDefaultZoomAction && event.distance !== event.lastDistance) {
+                centerPt = this.viewport.pointFromPixel(center, true);
                 this.viewport.zoomBy( event.distance / event.lastDistance, centerPt, true );
             }
             this.viewport.applyConstraints();
         }
         if ( gestureSettings.pinchRotate && !canvasPinchEventArgs.preventDefaultRotateAction ) {
             // Pinch rotate, by the turn of the line between the two contact points since the last pinch event
-            const angleDelta = $.positiveModulo(event.angle - event.lastAngle + 180, 360) - 180;
-            centerPt = this.viewport.pointFromPixel( event.center, true );
-            this.viewport.rotateTo(this.viewport.getRotation(true) + angleDelta, centerPt, true);
+            const angleDelta = event.angle - event.lastAngle;
+            centerPt = this.viewport.pointFromPixel(center, true);
+            this.viewport.rotateTo(this.viewport.getRotation(true) + (this.viewport.flipped ? -angleDelta : angleDelta), centerPt, true);
         }
     }
 }

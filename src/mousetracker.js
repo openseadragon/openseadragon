@@ -902,6 +902,7 @@
          *      The previous angle of the line from the second to the first pinch contact point, in degrees.
          * @param {Number} event.angle
          *      The angle of the line from the second to the first pinch contact point, in degrees.
+         *      It is continuous over the gesture, not wrapped to ±180, so angle - lastAngle is the turn since the previous pinch event.
          * @param {Boolean} event.shift
          *      True if the shift key was pressed during this event.
          * @param {Object} event.originalEvent
@@ -3755,7 +3756,8 @@
             if ( tracker.pinchHandler && gPoint.type === 'touch' &&
                                 !eventInfo.preventGesture && !eventInfo.defaultPrevented ) {
                 delta = delegate.pinchGPoints[ 0 ].currentPos.distanceTo( delegate.pinchGPoints[ 1 ].currentPos );
-                const angle = getPinchAngle(delegate.pinchGPoints[0].currentPos, delegate.pinchGPoints[1].currentPos);
+                const angleTurn = $.positiveModulo(getPinchAngle(delegate.pinchGPoints[0].currentPos, delegate.pinchGPoints[1].currentPos) - delegate.currentPinchAngle + 180, 360) - 180;
+                const angle = delegate.currentPinchAngle + angleTurn;
                 if (delta !== delegate.currentPinchDist || angle !== delegate.currentPinchAngle) {
                     delegate.lastPinchDist = delegate.currentPinchDist;
                     delegate.currentPinchDist = delta;

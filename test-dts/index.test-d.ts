@@ -124,6 +124,15 @@ viewer.addHandler("canvas-cooperative-gesture", (ev) => {
     expectType<string>(ev.message);
     expectType<boolean>(ev.preventDefaultAction);
 });
+viewer.addHandler("canvas-pinch", (ev) => {
+    expectType<OpenSeadragon.Point>(ev.center);
+    expectType<OpenSeadragon.Point>(ev.lastCenter);
+    expectType<number>(ev.distance);
+    expectType<number>(ev.lastDistance);
+    expectType<number>(ev.angle);
+    expectType<number>(ev.lastAngle);
+    expectType<boolean>(ev.preventDefaultRotateAction);
+});
 expectError(viewer.addHandler("invalid", () => {}));
 
 // Point
@@ -210,7 +219,13 @@ button.destroy();
 const tracker = new OpenSeadragon.MouseTracker({
     element: document.createElement("div"),
     cooperativeGestureHandling: true,
-    clickHandler: (ev) => expectType<OpenSeadragon.MouseTracker>(ev.eventSource)
+    clickHandler: (ev) => expectType<OpenSeadragon.MouseTracker>(ev.eventSource),
+    pinchHandler: (ev) => {
+        expectType<number>(ev.distance);
+        expectType<number>(ev.lastDistance);
+        expectType<number>(ev.angle);
+        expectType<number>(ev.lastAngle);
+    }
 });
 expectType<number>(tracker.getActivePointerCount());
 expectType<boolean>(tracker.cooperativeGestureHandling);

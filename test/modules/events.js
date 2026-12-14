@@ -1543,11 +1543,11 @@
             return [centre.x + side * radius * Math.cos(radians), centre.y + side * radius * Math.sin(radians)];
         }
 
-        function twist(toDegrees, isFirstStill) {
+        function twist(toDegrees, isFirstStill, fromDegrees = 0) {
             TouchUtil.reset();
-            let touches = TouchUtil.start(pointAt(1, 0), pointAt(-1, 0));
+            let touches = TouchUtil.start(pointAt(1, fromDegrees), pointAt(-1, fromDegrees));
             for (let step = 1; step <= 9; step++) {
-                const degrees = toDegrees * step / 9;
+                const degrees = fromDegrees + toDegrees * step / 9;
                 if (!isFirstStill) {
                     touches[0] = TouchUtil.move(touches[0], ...pointAt(1, degrees));
                 }
@@ -1569,6 +1569,89 @@
             twist(-60, true);
             assert.equal(Math.round(viewer.viewport.getRotation(true)), -30,
                 'One touch point still while the other turns 60 degrees about the centre turns the view by the 30 degrees the line between them turned');
+
+            viewer.viewport.setRotation(0, true);
+            const pinchTurns = [];
+            const collectTurns = function (event) {
+                pinchTurns.push(event.angle - event.lastAngle);
+            };
+            viewer.addHandler('canvas-pinch', collectTurns);
+            twist(20, false, 170);
+            viewer.removeHandler('canvas-pinch', collectTurns);
+            assert.ok(pinchTurns.length > 0 && pinchTurns.every(turn => Math.abs(turn) < 10),
+                'The pinch angle stays continuous when the line between the touch points crosses 180 degrees');
+            assert.equal(Math.round(viewer.viewport.getRotation(true)), 20,
+                'Twisting across 180 degrees turns the view by the twist');
+
+            viewer.viewport.setRotation(0, true);
+            viewer.viewport.setFlip(true);
+            twist(90);
+            assert.equal(Math.round(viewer.viewport.getRotation(true)), -90,
+                'With the viewer flipped, a 90 degree twist turns the view so the image follows the touch points');
+
+            TouchUtil.resetTracker(tracker);
+            done();
+        });
+        viewer.open('/test/data/testpattern.dzi');
+    });
+
+    // ----------
+    QUnit.test('Viewer: pinch zoom keeps the image point under the touch points', function (assert) {
+        const done = assert.async();
+        viewer.destroy();
+        $('#eventsexample').css({ width: '600px', height: '400px' });
+        // eslint-disable-next-line new-cap
+        viewer = OpenSeadragon({
+            id: 'eventsexample',
+            prefixUrl: '/build/openseadragon/images/',
+            springStiffness: 100
+        });
+        const tracker = viewer.innerTracker;
+
+        function pinch(from, to) {
+            TouchUtil.reset();
+            let touches = TouchUtil.start(
+                [from.x - from.radius, from.y],
+                [from.x + from.radius, from.y]
+            );
+            for (let step = 1; step <= 9; step++) {
+                const x = from.x + (to.x - from.x) * step / 9;
+                const y = from.y + (to.y - from.y) * step / 9;
+                const radius = from.radius + (to.radius - from.radius) * step / 9;
+                touches[0] = TouchUtil.move(touches[0], x - radius, y);
+                viewer.viewport.update();
+                touches[1] = TouchUtil.move(touches[1], x + radius, y);
+                viewer.viewport.update();
+            }
+            TouchUtil.end(touches[1]);
+            TouchUtil.end(touches[0]);
+        }
+
+        function imagePointUnder(point) {
+            const containerWidth = viewer.viewport.getContainerSize().x;
+            const x = viewer.viewport.getFlip() ? containerWidth - point.x : point.x;
+            return viewer.viewport.pointFromPixel(new OpenSeadragon.Point(x, point.y), true);
+        }
+
+        function assertPinchFollowsTouchPoints(label) {
+            const size = viewer.viewport.getContainerSize();
+            const from = { x: size.x / 2 - 40, y: size.y / 2, radius: 30 };
+            const to = { x: size.x / 2 + 20, y: size.y / 2 + 10, radius: 60 };
+            const before = imagePointUnder(from);
+            pinch(from, to);
+            const after = imagePointUnder(to);
+            Util.assessNumericValue(assert, after.x, before.x, 1e-4, label + ': the image point under the touch points stays under them horizontally');
+            Util.assessNumericValue(assert, after.y, before.y, 1e-4, label + ': the image point under the touch points stays under them vertically');
+        }
+
+        viewer.addOnceHandler('open', function () {
+            TouchUtil.initTracker(tracker);
+
+            assertPinchFollowsTouchPoints('Not flipped');
+
+            viewer.viewport.goHome(true);
+            viewer.viewport.setFlip(true);
+            assertPinchFollowsTouchPoints('Flipped');
 
             TouchUtil.resetTracker(tracker);
             done();
