@@ -831,7 +831,7 @@
                     // proper initialization it is a bug
                     this._tiles.push(tile);
                 } else if (!tileExists) {
-                    $.console.warn("Tile %s caching attempt without data argument on uninitialized cache entry!", tile);
+                    $.console.warn("Tile %s caching attempt without data argument on uninitialized cache entry!", tile.toString());
                 }
             }
         }
@@ -856,7 +856,7 @@
                     return true;
                 }
             }
-            $.console.warn('[CacheRecord.removeTile] trying to remove unknown tile', tile);
+            $.console.warn('[CacheRecord.removeTile] trying to remove unknown tile', tile.toString());
             return false;
         }
 

@@ -554,7 +554,7 @@ $.Tile.prototype = {
 
         if (!type) {
             if (!this.__typeWarningReported) {
-                $.console.warn(this, "[Tile.addCache] called without type specification. " +
+                $.console.warn(this.toString(), "[Tile.addCache] called without type specification. " +
                     "Automated deduction is potentially unsafe: prefer specification of data type explicitly.");
                 this.__typeWarningReported = true;
             }
