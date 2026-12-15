@@ -56,7 +56,8 @@
  *      Options for the tile source created from the data at options.url, passed to its
  *      constructor. They override the values read from the data (for example an info.json),
  *      so they can also set options of a specific tile source class, such as
- *      tileQuality for the {@link OpenSeadragon.IIIFTileSource}.
+ *      tileQuality for the {@link OpenSeadragon.IIIFTileSource}. This is a shallow copy:
+ *      a nested object replaces the matching value from the data instead of being merged into it.
  *      Does not work if getImageInfo() is overridden and used (see the options description)
  * @property {Number} [options.width]
  *      Width of the source image at max resolution in pixels.

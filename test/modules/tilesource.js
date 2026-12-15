@@ -351,6 +351,7 @@
 
     // ----------
     let viewer = null;
+    let restoreWarn = null;
     const iiifUrl = '/test/data/iiif_2_0_tiled/info.json';
 
     QUnit.module('TileSource - tileSourceOptions', {
@@ -359,6 +360,9 @@
             testLog.reset();
         },
         afterEach: function () {
+            if (restoreWarn) {
+                restoreWarn();
+            }
             if (viewer) {
                 viewer.destroy();
             }
@@ -411,6 +415,65 @@
                 done();
             },
             error: function (event) {
+                assert.ok(false, 'The image should open: ' + event.message);
+                done();
+            }
+        });
+    });
+
+    // Records OpenSeadragon.console.warn calls; afterEach restores it if a test fails early
+    function captureWarnings() {
+        const originalWarn = OpenSeadragon.console.warn;
+        const calls = [];
+        OpenSeadragon.console.warn = function () {
+            calls.push(Array.prototype.slice.call(arguments));
+        };
+        restoreWarn = function () {
+            OpenSeadragon.console.warn = originalWarn;
+            restoreWarn = null;
+        };
+        return { calls: calls, restore: restoreWarn };
+    }
+
+    QUnit.test('tileSourceOptions with a URL tile source does not warn', function (assert) {
+        const done = assert.async();
+        const warnings = captureWarnings();
+        createViewer();
+        viewer.addTiledImage({
+            tileSource: iiifUrl,
+            tileSourceOptions: { tileQuality: 'gray' },
+            success: function () {
+                warnings.restore();
+                assert.equal(warnings.calls.length, 0, 'No warning when tileSource is a URL');
+                done();
+            },
+            error: function (event) {
+                warnings.restore();
+                assert.ok(false, 'The image should open: ' + event.message);
+                done();
+            }
+        });
+    });
+
+    QUnit.test('tileSourceOptions without a URL tile source warns and is ignored', function (assert) {
+        const done = assert.async();
+        const warnings = captureWarnings();
+        createViewer();
+        viewer.addTiledImage({
+            tileSource: { type: 'image', url: '/test/data/A.png' },
+            tileSourceOptions: { tileQuality: 'gray' },
+            success: function (event) {
+                warnings.restore();
+                const tileSourceWarnings = warnings.calls.filter(function (args) {
+                    return String(args[0]).indexOf('tileSourceOptions') !== -1;
+                });
+                assert.equal(tileSourceWarnings.length, 1, 'One warning about the ignored tileSourceOptions');
+                assert.ok(tileSourceWarnings[0][0].indexOf('[Viewer.addTiledImage]') === 0, 'Warning is namespaced');
+                assert.strictEqual(event.item.source.tileQuality, undefined, 'tileSourceOptions are not applied');
+                done();
+            },
+            error: function (event) {
+                warnings.restore();
                 assert.ok(false, 'The image should open: ' + event.message);
                 done();
             }
