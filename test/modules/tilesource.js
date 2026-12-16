@@ -1,4 +1,4 @@
-/* global QUnit, testLog, Util */
+/* global QUnit, $, testLog, Util */
 (function() {
 
     QUnit.module('TileSource', {
@@ -348,4 +348,158 @@
             // no-op for tests
         }
     }
+
+    // ----------
+    let viewer = null;
+    let restoreWarn = null;
+    const iiifUrl = '/test/data/iiif_2_0_tiled/info.json';
+
+    QUnit.module('TileSource - tileSourceOptions', {
+        beforeEach: function () {
+            $('<div id="example"></div>').appendTo("#qunit-fixture");
+            testLog.reset();
+        },
+        afterEach: function () {
+            if (restoreWarn) {
+                restoreWarn();
+            }
+            if (viewer) {
+                viewer.destroy();
+            }
+            viewer = null;
+            $("#example").remove();
+        }
+    });
+
+    function createViewer(options) {
+        viewer = OpenSeadragon($.extend({
+            id: 'example',
+            prefixUrl: '/build/openseadragon/images/',
+            springStiffness: 100 // Faster animation = faster tests
+        }, options));
+        return viewer;
+    }
+
+    function getTileFileName(source) {
+        return source.getTileUrl(0, 0, 0).split('/').pop();
+    }
+
+    QUnit.test('addTiledImage passes tileSourceOptions to a URL tile source', function (assert) {
+        const done = assert.async();
+        createViewer();
+        viewer.addTiledImage({
+            tileSource: iiifUrl,
+            tileSourceOptions: { tileQuality: 'gray' },
+            success: function (event) {
+                const source = event.item.source;
+                assert.ok(source instanceof OpenSeadragon.IIIFTileSource, 'The URL resolved to an IIIFTileSource');
+                assert.equal(source.tileQuality, 'gray', 'tileQuality is set on the resolved tile source');
+                assert.equal(getTileFileName(source), 'gray.jpg', 'Tile URLs use the given quality');
+                done();
+            },
+            error: function (event) {
+                assert.ok(false, 'The image should open: ' + event.message);
+                done();
+            }
+        });
+    });
+
+    QUnit.test('tileSourceOptions override the values read from the URL data', function (assert) {
+        const done = assert.async();
+        createViewer();
+        viewer.addTiledImage({
+            tileSource: '/test/data/testpattern.dzi', // Overlap="1"
+            tileSourceOptions: { tileOverlap: 0 },
+            success: function (event) {
+                assert.equal(event.item.source.tileOverlap, 0, 'tileSourceOptions win over the .dzi value');
+                done();
+            },
+            error: function (event) {
+                assert.ok(false, 'The image should open: ' + event.message);
+                done();
+            }
+        });
+    });
+
+    // Records OpenSeadragon.console.warn calls; afterEach restores it if a test fails early
+    function captureWarnings() {
+        const originalWarn = OpenSeadragon.console.warn;
+        const calls = [];
+        OpenSeadragon.console.warn = function () {
+            calls.push(Array.prototype.slice.call(arguments));
+        };
+        restoreWarn = function () {
+            OpenSeadragon.console.warn = originalWarn;
+            restoreWarn = null;
+        };
+        return { calls: calls, restore: restoreWarn };
+    }
+
+    QUnit.test('tileSourceOptions with a URL tile source does not warn', function (assert) {
+        const done = assert.async();
+        const warnings = captureWarnings();
+        createViewer();
+        viewer.addTiledImage({
+            tileSource: iiifUrl,
+            tileSourceOptions: { tileQuality: 'gray' },
+            success: function () {
+                warnings.restore();
+                assert.equal(warnings.calls.length, 0, 'No warning when tileSource is a URL');
+                done();
+            },
+            error: function (event) {
+                warnings.restore();
+                assert.ok(false, 'The image should open: ' + event.message);
+                done();
+            }
+        });
+    });
+
+    QUnit.test('tileSourceOptions without a URL tile source warns and is ignored', function (assert) {
+        const done = assert.async();
+        const warnings = captureWarnings();
+        createViewer();
+        viewer.addTiledImage({
+            tileSource: { type: 'image', url: '/test/data/A.png' },
+            tileSourceOptions: { tileQuality: 'gray' },
+            success: function (event) {
+                warnings.restore();
+                const tileSourceWarnings = warnings.calls.filter(function (args) {
+                    return String(args[0]).indexOf('tileSourceOptions') !== -1;
+                });
+                assert.equal(tileSourceWarnings.length, 1, 'One warning about the ignored tileSourceOptions');
+                assert.ok(tileSourceWarnings[0][0].indexOf('[Viewer.addTiledImage]') === 0, 'Warning is namespaced');
+                assert.strictEqual(event.item.source.tileQuality, undefined, 'tileSourceOptions are not applied');
+                done();
+            },
+            error: function (event) {
+                warnings.restore();
+                assert.ok(false, 'The image should open: ' + event.message);
+                done();
+            }
+        });
+    });
+
+    QUnit.test('open and the tileSources option pass tileSourceOptions per item', function (assert) {
+        const done = assert.async();
+        createViewer({
+            tileSources: [
+                { tileSource: iiifUrl, tileSourceOptions: { tileQuality: 'gray' } },
+                { tileSource: iiifUrl }
+            ]
+        });
+        viewer.addOnceHandler('open', function () {
+            assert.equal(getTileFileName(viewer.world.getItemAt(0).source), 'gray.jpg',
+                'The item with tileSourceOptions uses the given quality');
+            assert.equal(getTileFileName(viewer.world.getItemAt(1).source), 'default.jpg',
+                'The item without tileSourceOptions keeps the default quality');
+
+            viewer.addOnceHandler('open', function () {
+                assert.equal(getTileFileName(viewer.world.getItemAt(0).source), 'bitonal.jpg',
+                    'open() passes tileSourceOptions');
+                done();
+            });
+            viewer.open({ tileSource: iiifUrl, tileSourceOptions: { tileQuality: 'bitonal' } });
+        });
+    });
 }());
