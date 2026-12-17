@@ -46,7 +46,10 @@
         assert.strictEqual(Object.keys(Placement.properties).length, 9, 'exactly nine placements');
         assert.strictEqual(Placement.properties[-1], undefined, 'negative id is absent');
         assert.strictEqual(Placement.properties[9], undefined, 'id after LEFT is absent');
-        assert.notStrictEqual(Placement.properties[Placement.TOP_LEFT],
-            Placement.properties[Placement.BOTTOM_LEFT], 'different placements have distinct descriptors');
+        assert.notStrictEqual(
+            Placement.properties[Placement.TOP_LEFT],
+            Placement.properties[Placement.BOTTOM_LEFT],
+            'different placements have distinct descriptors'
+        );
     });
-}());
+})();

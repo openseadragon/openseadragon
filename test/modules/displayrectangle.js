@@ -56,4 +56,4 @@
         assert.strictEqual(second.minLevel, 3, 'second minimum is independent');
         assert.strictEqual(second.maxLevel, 9, 'second maximum is independent');
     });
-}());
+})();
