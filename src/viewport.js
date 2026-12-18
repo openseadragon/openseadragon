@@ -1051,7 +1051,7 @@ $.Viewport.prototype = {
     /**
      * @function
      * @param {OpenSeadragon.Point} [newContainerSize] - current size if not defined
-     * @param {Boolean} [maintain=false] - if true, bounds are adjusted to maintain the current zoom level
+     * @param {Boolean} [maintain=false] - if true, bounds are adjusted to preserve the image pixel size (zoom changes inversely with container width)
      * @returns {OpenSeadragon.Viewport} Chainable.
      * @fires OpenSeadragon.Viewer.event:resize
      */
@@ -1067,6 +1067,7 @@ $.Viewport.prototype = {
         const oldBounds = this.getBoundsNoRotate(false);
         const newBounds = oldBounds;
         let widthDeltaFactor;
+        const oldContainerWidth = this.containerSize.x;
         this._sizeChanged = !this.containerSize.equals(newContainerSize);
 
         this.containerSize.x = newContainerSize.x;
@@ -1075,8 +1076,7 @@ $.Viewport.prototype = {
         this._updateContainerInnerSize();
 
         if ( maintain ) {
-            // TODO: widthDeltaFactor will always be 1; probably not what's intended
-            widthDeltaFactor = newContainerSize.x / this.containerSize.x;
+            widthDeltaFactor = newContainerSize.x / Math.max(1, oldContainerWidth);
             newBounds.width  = oldBounds.width * widthDeltaFactor;
             newBounds.height = newBounds.width / this.getAspectRatio();
         }
