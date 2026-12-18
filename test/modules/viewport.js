@@ -1141,6 +1141,32 @@
         viewer.open(DZI_PATH);
     });
 
+    QUnit.test('resize with maintain preserves image pixel size', function(assert) {
+        const done = assert.async();
+        viewer.addOnceHandler('open', function() {
+            const viewport = viewer.viewport;
+            viewport.zoomTo(1, null, true);
+            const oldSize = viewport.getContainerSize();
+            const delta = new OpenSeadragon.Point(0.25, 0.25);
+            const pixelsBefore = viewport.deltaPixelsFromPoints(delta, true);
+            const zoomBefore = viewport.getZoom(true);
+
+            viewport.resize(oldSize.times(2), true);
+            assert.propEqual(viewport.deltaPixelsFromPoints(delta, true), pixelsBefore,
+                'Growing the container preserves image pixel size.');
+            assert.strictEqual(viewport.getZoom(true), zoomBefore / 2,
+                'Zoom scales inversely with container width.');
+
+            viewport.resize(oldSize, true);
+            assert.propEqual(viewport.deltaPixelsFromPoints(delta, true), pixelsBefore,
+                'Shrinking the container preserves image pixel size.');
+            assert.strictEqual(viewport.getZoom(true), zoomBefore,
+                'Restoring the container size restores the zoom.');
+            done();
+        });
+        viewer.open(DZI_PATH);
+    });
+
     QUnit.test('deltaPixelsFromPoints', function(assert) {
          loopingTestHelper(assert, {
             testArray: testPoints,
