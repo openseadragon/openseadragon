@@ -102,7 +102,9 @@
         The left viewer uses the default <code>serverProtocol: 'auto'</code>; the right one is the previous
         frame-paced behaviour (<code>serverProtocol: false</code>, <code>maxTilesPerFrame: 1</code>).
         With "server sends Timing-Allow-Origin" the left viewer learns the protocol as it would from resource
-        timing; without it, detection fails and the scheduler falls back to the HTTP/1.1 budget.
+        timing; without it, detection fails and the scheduler falls back to its https:// guess of 16 requests.
+        "Viewers" picks the budget mode of the left viewer (<code>tileLoadBudget</code>: fixed or adaptive) and
+        what the right viewer runs, so fixed and adaptive can also be compared side by side.
         Both viewers replay the same seeded sequence of zoom and pan hops, some of them faster than the
         animation can settle. "Time to cover" is measured from the start of a hop until the animation has
         settled and every tile the view needs is loaded; a hop interrupted before that counts as not covered.
@@ -142,6 +144,19 @@
         <label>Interval max (ms) <input id="intervalMax" type="number" min="50" step="50" value="1800"></label>
         <label>Immediate hops (0-1) <input id="immediate" type="number" min="0" max="1" step="0.1" value="0.25"></label>
         <label>Seed <input id="seed" type="number" step="1" value="42"></label>
+        <label>A: tileLoadBudget
+            <select id="budgetA">
+                <option value="fixed" selected>fixed</option>
+                <option value="adaptive">adaptive</option>
+            </select>
+        </label>
+        <label>B: loading
+            <select id="modeB">
+                <option value="frame" selected>frame-paced (serverProtocol: false)</option>
+                <option value="fixed">scheduler, fixed</option>
+                <option value="adaptive">scheduler, adaptive</option>
+            </select>
+        </label>
         <label>Drawer
             <select id="drawer">
                 <option value="webgl">webgl</option>
@@ -163,17 +178,17 @@
 
     <div class="viewers">
         <div class="pane">
-            <h2>A: scheduler (serverProtocol: 'auto')</h2>
+            <h2 id="title-a">A: scheduler (serverProtocol: 'auto')</h2>
             <div id="viewer-a" class="viewer"></div>
         </div>
         <div class="pane">
-            <h2>B: frame-paced (serverProtocol: false)</h2>
+            <h2 id="title-b">B: frame-paced (serverProtocol: false)</h2>
             <div id="viewer-b" class="viewer"></div>
         </div>
     </div>
 
     <table class="stats" id="stats">
-        <thead><tr><th>Metric</th><th>A: scheduler</th><th>B: frame-paced</th></tr></thead>
+        <thead><tr><th>Metric</th><th id="head-a">A: scheduler</th><th id="head-b">B: frame-paced</th></tr></thead>
         <tbody></tbody>
     </table>
 

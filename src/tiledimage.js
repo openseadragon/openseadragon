@@ -231,6 +231,7 @@ $.TiledImage = function( options ) {
         subPixelRoundingForTransparency:   $.DEFAULT_SETTINGS.subPixelRoundingForTransparency,
         maxTilesPerFrame:                  $.DEFAULT_SETTINGS.maxTilesPerFrame,
         serverProtocol:                    $.DEFAULT_SETTINGS.serverProtocol,
+        tileLoadBudget:                    $.DEFAULT_SETTINGS.tileLoadBudget,
         originalDataType:                  undefined,
         _currentMaxTilesPerFrame:          (options.maxTilesPerFrame || $.DEFAULT_SETTINGS.maxTilesPerFrame) * 10,
         // How many load candidates are worth ranking this frame; recomputed by _updateLevelsForViewport().
@@ -262,9 +263,12 @@ $.TiledImage = function( options ) {
         _schedulerLimit:                   0
     }, options );
 
-    if (this.serverProtocol) {
-        $.tileLoadScheduler.register(this);
-    }
+    // Registration with the scheduler waits for the first frame, see _updateLevelsForViewport(): an image
+    // that never selects tiles - a detached one from Viewer#instantiateTiledImageClass, or one that finished
+    // loading after its viewer was destroyed - has nothing to dispatch, and registering it would only let
+    // the page-wide scheduler keep it alive.
+    this._schedulerRegistered = false;
+    this._schedulerRetired = false;
 
     this._preload = this.preload;
     delete this.preload;
@@ -525,8 +529,10 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
      */
     destroy: function() {
         // The scheduler lives for the page, so an image left registered keeps itself - and its viewer,
-        // caches and canvases - alive forever.
+        // caches and canvases - alive forever. Retired so that a late frame cannot register it again.
         $.tileLoadScheduler.unregister(this);
+        this._schedulerRegistered = false;
+        this._schedulerRetired = true;
         this._wishList.length = 0;
         this.reset();
         this.source.destroy(this.viewer);
@@ -1612,6 +1618,12 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         // linear scan, so this stays bounded rather than covering the whole load area.
         this._loadCandidateLimit = this._currentMaxTilesPerFrame;
         if (this.serverProtocol) {
+            // Registered on the first frame rather than at construction, see the constructor. Before
+            // limitFor(), so that the image already counts towards its origin's limit.
+            if (!this._schedulerRegistered && !this._schedulerRetired) {
+                $.tileLoadScheduler.register(this);
+                this._schedulerRegistered = true;
+            }
             // Resolved here and cached on the image: limitFor() scans every registered image, the
             // scheduler's dispatch loop runs many times per pump, and the answer cannot change within a
             // frame. This is the only place it is computed.

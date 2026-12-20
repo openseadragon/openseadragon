@@ -71,11 +71,10 @@
         };
         scheduler.register(image);
 
-        // An undetected protocol is probed: the ceiling is generous, but the budget starts at the browser's
-        // HTTP/1.1 connection cap, since asking for more than that on an HTTP/1.1 origin just queues inside
-        // the browser, where the tile order can no longer be revised.
-        assert.equal(scheduler.limitFor(origin), 24, 'An undetected protocol gets the probing ceiling.');
-        assert.equal(scheduler.budgetFor(origin), 6, 'An undetected protocol starts at the conservative budget.');
+        // An undetected https:// origin is most likely HTTP/2 or later, but might be HTTP/1.1: a moderate
+        // guess between the two figures, and in the default fixed mode the budget is the limit.
+        assert.equal(scheduler.limitFor(origin), 16, 'An undetected https origin gets the moderate guess.');
+        assert.equal(scheduler.budgetFor(origin), 16, 'In fixed mode the budget is the limit.');
 
         scheduler.noteProtocol(origin, 'h2');
         assert.equal(scheduler.limitFor(origin), 24, 'A detected multiplexing protocol sets the ceiling.');
@@ -96,6 +95,63 @@
 
         // A different origin is budgeted independently.
         assert.equal(scheduler.limitFor('https://other.example.com'), 6, 'Other origins are unaffected.');
+    });
+
+    // ----------
+
+    QUnit.test('an http:// origin is HTTP/1.1 without detection', function(assert) {
+        const origin = 'http://tiles.example.com';
+        const image = {serverProtocol: 'auto', _schedulerOrigin: null, _imageLoader: {jobLimit: 0}};
+        scheduler.register(image);
+        scheduler.assignOrigin(image, origin + '/a/1.jpg');
+
+        // Browsers speak HTTP/2 and HTTP/3 only over TLS, so there is nothing to detect or guess.
+        assert.equal(scheduler.limitFor(origin), 6, 'A plain http origin gets the HTTP/1.1 limit.');
+        assert.ok(!scheduler._needsDetection(), 'A plain http origin needs no detection.');
+        assert.ok(!scheduler._observing, 'Resource timing is not watched for it.');
+
+        // A stated protocol still wins, however unlikely.
+        image.serverProtocol = 'h2';
+        scheduler._invalidateLimits();
+        assert.equal(scheduler.limitFor(origin), 24, 'A stated protocol beats the scheme.');
+    });
+
+    // ----------
+
+    QUnit.test('in fixed mode the budget ignores the measured wait', function(assert) {
+        const origin = 'https://tiles.example.com';
+        const image = {serverProtocol: 'auto', _schedulerOrigin: origin, _imageLoader: {jobLimit: 0}};
+        scheduler.register(image);
+        const record = scheduler._recordFor(origin);
+
+        for (let i = 0; i < 40; i++) {
+            record.saturated = true;
+            for (let c = 1; c <= 16; c++) {
+                scheduler.noteFinish(origin, 100 * c, c);
+            }
+        }
+        assert.equal(scheduler.budgetFor(origin), 16, 'Queueing waits do not shrink a fixed budget.');
+        assert.equal(record.roundCount, 0, 'The controller keeps no rounds in fixed mode.');
+        assert.ok(scheduler.latencyFor(origin) > 150, 'Latency, which the planner uses, is still measured.');
+    });
+
+    // ----------
+
+    QUnit.test('an origin is adaptive only if every image on it asks', function(assert) {
+        const origin = 'https://tiles.example.com';
+        const a = {serverProtocol: 'auto', tileLoadBudget: 'adaptive', _schedulerOrigin: origin, _imageLoader: {jobLimit: 0}};
+        const b = {serverProtocol: 'auto', tileLoadBudget: 'fixed', _schedulerOrigin: origin, _imageLoader: {jobLimit: 0}};
+        scheduler.register(a);
+        assert.ok(scheduler._isAdaptive(origin), 'A single adaptive image makes the origin adaptive.');
+        assert.equal(scheduler.limitFor(origin), 24, 'An adaptive guess may grow up to the ceiling.');
+        assert.equal(scheduler.budgetFor(origin), 16, 'It starts at the guess.');
+
+        scheduler.register(b);
+        assert.ok(!scheduler._isAdaptive(origin), 'One fixed image keeps the origin fixed.');
+        assert.equal(scheduler.budgetFor(origin), 16, 'Fixed again: the guess is the limit.');
+
+        scheduler.unregister(b);
+        assert.ok(scheduler._isAdaptive(origin), 'Removing it makes the origin adaptive again.');
     });
 
     // ----------
@@ -139,6 +195,57 @@
 
     // ----------
 
+    QUnit.test('an info request holds a slot until its tile source reports back', function(assert) {
+        const done = assert.async();
+        const origin = window.location.origin;
+        let settled = 0;
+        const settle = function(message) {
+            // After the event's own handlers, the release among them, have run.
+            setTimeout(function() {
+                assert.ok(true, message);
+                if (++settled === 2) {
+                    assert.equal(scheduler.inFlightFor(origin), 0, 'Both slots are given back.');
+                    done();
+                }
+            });
+        };
+
+        // Counted from construction, before any image exists to register: on a page opening 60 sources,
+        // these are what fills the browser's connection pool ahead of the first tile.
+        const ok = new OpenSeadragon.TileSource('/test/data/testpattern.dzi');
+        assert.equal(scheduler.inFlightFor(origin), 1, 'A pending info request books a slot.');
+        const missing = new OpenSeadragon.TileSource('/test/data/does-not-exist.dzi');
+        assert.equal(scheduler.inFlightFor(origin), 2, 'Each source books its own.');
+
+        ok.addHandler('ready', function() {
+            settle('The source that exists opened.');
+        });
+        missing.addHandler('open-failed', function() {
+            settle('The missing source failed.');
+        });
+    });
+
+    QUnit.test('an info slot is released once, and at the latest after the timeout', function(assert) {
+        const done = assert.async();
+        const origin = 'https://info.example.com';
+
+        const release = scheduler.bookInfoRequest(origin + '/a.dzi', 20);
+        scheduler.bookInfoRequest(origin + '/b.dzi', 20);
+        assert.equal(scheduler.inFlightFor(origin), 2, 'Both requests are booked.');
+
+        release();
+        release();
+        assert.equal(scheduler.inFlightFor(origin), 1, 'Releasing twice frees one slot.');
+
+        // A getImageInfo() override that never raises ready or open-failed must not hold the slot forever.
+        setTimeout(function() {
+            assert.equal(scheduler.inFlightFor(origin), 0, 'The unreported request is released by its timeout.');
+            done();
+        }, 60);
+    });
+
+    // ----------
+
     QUnit.test('registration is per image and destroy releases it', function(assert) {
         const done = assert.async();
 
@@ -148,13 +255,20 @@
 
         viewer.addHandler('open', function() {
             const image = viewer.world.getItemAt(0);
-            assert.ok(scheduler.isEnabled(), 'An opted-in image registers itself.');
             assert.equal(image.serverProtocol, 'http/1.1', 'The option reaches the tiled image.');
+
+            // Registration waits for the first frame: an image that never selects tiles has nothing to
+            // dispatch, and the scheduler would only keep it alive.
+            image._updateLevelsForViewport();
+            assert.ok(scheduler.isEnabled(), 'An opted-in image registers itself on its first frame.');
 
             // The scheduler outlives every viewer on the page, so an image it keeps a reference to is an
             // image - and a viewer, and a tile cache - that can never be collected.
             image.destroy();
             assert.ok(!scheduler.isEnabled(), 'Destroying the image unregisters it.');
+
+            image._updateLevelsForViewport();
+            assert.ok(!scheduler.isEnabled(), 'A frame after destroy() does not register it again.');
 
             done();
         });
@@ -235,9 +349,11 @@
 
     QUnit.test('the budget follows the measured wait', function(assert) {
         const origin = 'https://tiles.example.com';
-        const image = {serverProtocol: 'auto', _schedulerOrigin: origin, _imageLoader: {jobLimit: 0}};
+        const image = {
+            serverProtocol: 'auto', tileLoadBudget: 'adaptive', _schedulerOrigin: origin, _imageLoader: {jobLimit: 0}
+        };
         scheduler.register(image);
-        assert.equal(scheduler.budgetFor(origin), 6, 'Probing starts at the HTTP/1.1 figure.');
+        assert.equal(scheduler.budgetFor(origin), 16, 'An undetected https origin starts at the guess.');
 
         const record = scheduler._recordFor(origin);
         // One round is `budget` completions, dispatched into a pipeline holding 1 .. budget requests;
@@ -251,21 +367,21 @@
         };
         const flat = () => 100;
 
-        // Growing takes two consecutive flat rounds with enough samples in both bands: four of these.
-        for (let i = 0; i < 4; i++) {
+        // Growing takes two consecutive flat rounds with enough samples in both bands.
+        for (let i = 0; i < 2; i++) {
             round(flat);
         }
-        assert.equal(scheduler.budgetFor(origin), 8, 'Flat waits with every slot in use grow the budget.');
+        assert.equal(scheduler.budgetFor(origin), 20, 'Flat waits with every slot in use grow the budget.');
 
         for (let i = 0; i < 4; i++) {
             round(flat, false);
         }
-        assert.equal(scheduler.budgetFor(origin), 8, 'Flat waits without saturation change nothing.');
+        assert.equal(scheduler.budgetFor(origin), 20, 'Flat waits without saturation change nothing.');
 
         for (let i = 0; i < 40; i++) {
             round(flat);
         }
-        assert.equal(scheduler.budgetFor(origin), 24, 'Growth stops at the probing ceiling.');
+        assert.equal(scheduler.budgetFor(origin), 24, 'Growth stops at the ceiling for a guessed protocol.');
 
         // An origin that keeps up with 8 requests and queues beyond that: a request dispatched behind more
         // than 8 others waits in proportion. Requests dispatched into the fuller half of the budget then
@@ -491,6 +607,89 @@
 
     // ----------
 
+    QUnit.test('the retry delay is not measured as network latency', function(assert) {
+        const done = assert.async();
+        const origin = 'https://tiles.example.com';
+        const retryDelay = 150;
+
+        let attempts = 0;
+        const source = MockSeadragon.getTileSource();
+        source.downloadTileStart = function(ctx) {
+            attempts++;
+            if (attempts === 1) {
+                ctx.fail('first attempt fails', null);
+            } else {
+                ctx.finish({}, null, 'image');
+            }
+        };
+        source.downloadTileAbort = function() {};
+
+        const waits = [];
+        const realNoteFinish = scheduler.noteFinish;
+        scheduler.noteFinish = function(o, wait) {
+            if (wait !== undefined) {
+                waits.push(wait);
+            }
+            return realNoteFinish.apply(this, arguments);
+        };
+
+        const loader = new OpenSeadragon.ImageLoader({
+            jobLimit: 0, timeout: 60000, tileRetryMax: 1, tileRetryDelay: retryDelay
+        });
+        const tile = {tiledImage: {serverProtocol: 'h2', _schedulerOrigin: origin}};
+        loader.addJob({
+            src: 'test',
+            tile: tile,
+            source: source,
+            loadWithAjax: false,
+            crossOriginPolicy: false,
+            ajaxWithCredentials: false,
+            abort: function() {},
+            callback: function(data) {
+                if (!data) {
+                    assert.equal(scheduler.inFlightFor(origin), 1,
+                        'The retry holds its slot through the delay.');
+                    return;
+                }
+                scheduler.noteFinish = realNoteFinish;
+                assert.equal(attempts, 2, 'The tile succeeded on its retry.');
+                // Only the successful attempt reports a wait, and it answered at once: anything near the
+                // delay means tileRetryDelay was booked as latency.
+                assert.equal(waits.length, 1, 'One wait was reported.');
+                assert.ok(waits[0] < retryDelay / 2, 'The wait excludes the retry delay (' + waits[0] + ' ms).');
+                assert.equal(scheduler.inFlightFor(origin), 0, 'The slot was given back.');
+                done();
+            }
+        });
+    });
+
+    // ----------
+
+    QUnit.test('a detached tiled image is not registered until it selects tiles', function(assert) {
+        const done = assert.async();
+
+        viewer = OpenSeadragon(OpenSeadragon.extend(true, {}, baseOptions, {
+            serverProtocol: 'http/1.1'
+        }));
+
+        viewer.instantiateTiledImageClass({tileSource: '/test/data/testpattern.dzi'}).then(function(image) {
+            // Never added to the world, so never drawn: registering it would leave it, its viewer and its
+            // caches in the page-wide scheduler for good.
+            assert.ok(image instanceof OpenSeadragon.TiledImage, 'A detached image was created.');
+            assert.equal(scheduler._images.indexOf(image), -1, 'It is not registered at construction.');
+
+            // Forcing it to load, as offscreen use does, is what registers it.
+            image._updateLevelsForViewport();
+            assert.notEqual(scheduler._images.indexOf(image), -1, 'Selecting tiles registers it.');
+
+            image.destroy();
+            assert.equal(scheduler._images.indexOf(image), -1, 'destroy() unregisters it.');
+            done();
+        });
+    });
+
+    // ----------
+
     QUnit.test('a tile that no longer exists is skipped by dispatch', function(assert) {
         const origin = 'https://tiles.example.com';
         const image = {serverProtocol: 'h2', _schedulerOrigin: null, _imageLoader: {jobLimit: 0}};
@@ -685,8 +884,10 @@
             images.push(image);
         }
 
-        const budget = scheduler.budgetFor(origin);
         scheduler.pump();
+        // Read after the pump: the images learn their origin from the first tile they dispatch.
+        const budget = scheduler.budgetFor(origin);
+        assert.equal(budget, 24, 'The stated h2 protocol sets the budget.');
         assert.equal(served.length, budget, 'One pump fills the budget and no more.');
         assert.equal(new Set(served).size, budget, 'Every slot went to a different image.');
 

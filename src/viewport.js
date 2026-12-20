@@ -34,8 +34,8 @@
 
 (function( $ ){
 
-// A target that changed again within this many ms of the previous change, and recently, is considered
-// unsettled; see Viewport#_isRetargeting().
+// A zoom or rotation target that changed again within this many ms of the previous change, and recently, is
+// considered unsettled; see Viewport#_isRetargeting().
 const RETARGET_QUIET_MS = 200;
 
 
@@ -154,7 +154,7 @@ $.Viewport = function( options ) {
 
     this._sizeChanged = false;
 
-    // See _isRetargeting(): when the animation target last changed, and how long before that it had changed.
+    // See _isRetargeting(): when the zoom or rotation target last changed, and how long before that it had changed.
     this._seenRetarget = -Infinity;
     this._retargetGap = Infinity;
 
@@ -515,8 +515,10 @@ $.Viewport.prototype = {
     },
 
     /**
-     * Whether the animation target is still being changed in quick succession - a burst of wheel zooms, a
-     * series of clicks - so that where the animation is heading is not settled yet.
+     * Whether the zoom or rotation target is still being changed in quick succession - a burst of wheel
+     * zooms, a series of clicks - so that where the animation is heading is not settled yet. Panning does not
+     * count: a drag retargets the centre on every pointer move, but the destination stays at the same zoom and
+     * close by, so its tiles stay worth loading at full resolution.
      * @function
      * @private
      * @param {Number} now
@@ -527,15 +529,15 @@ $.Viewport.prototype = {
     },
 
     /**
-     * When the animation was last given a new target. Springs record that moment as their start time; a
-     * zoom about a point only shifts the centre springs, which leaves the start time alone.
+     * When the zoom or rotation was last given a new target. Springs record that moment as their start time.
+     * The centre springs are left out on purpose, see _isRetargeting(): a zoom about a point retargets the
+     * zoom spring, and a pure pan should not mark the destination as unsettled.
      * @function
      * @private
      * @returns {Number}
      */
     _lastRetargetTime: function() {
-        return Math.max(this.zoomSpring.start.time, this.centerSpringX.start.time,
-            this.centerSpringY.start.time, this.degreesSpring.start.time);
+        return Math.max(this.zoomSpring.start.time, this.degreesSpring.start.time);
     },
 
     /**

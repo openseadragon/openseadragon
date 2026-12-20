@@ -43,40 +43,44 @@ const BASE_LIMITS = {
     h2c: 24,
     h3: 24
 };
-// Conservative: over-requesting on HTTP/1.1 costs real head-of-line blocking, while under-requesting on
-// HTTP/2 only costs a little latency.
-const UNKNOWN_LIMIT = 6;
+// An https:// origin whose protocol could not be detected (most cross-origin tile servers omit
+// Timing-Allow-Origin). HTTP/2 or later is the common case over TLS, and the two possible mistakes cost
+// differently: too high on HTTP/1.1 parks some requests in the browser queue, too low on HTTP/2 slows loading.
+const UNKNOWN_HTTPS_LIMIT = 16;
+// Origins nobody uses yet, and the shared bucket below.
+const FALLBACK_LIMIT = 6;
 // Tiles that never yield an origin (data: URLs, blobs, custom loaders) all share one budget.
 const FALLBACK_ORIGIN = '*';
 // Resource timing entries seen from an origin without a protocol before detection gives up on it: a response
 // without Timing-Allow-Origin reports none, and the header is a server setting, so later ones will not either.
 const MAX_PROTOCOL_PROBES = 10;
 
-// The per-origin budget adapts to the measured request wait, between MIN_BUDGET and the protocol ceiling.
-// While the protocol is unknown the ceiling is PROBE_CEILING and the budget starts at UNKNOWN_LIMIT, so an
-// origin that turns out to multiplex is discovered by probing rather than by a header most servers omit.
-const MIN_BUDGET = 2;
-const PROBE_CEILING = 24;
-// The controller looks at one round of `budget` completions at a time and splits them by how many requests
-// were in flight when each was dispatched. If the ones dispatched into a fuller pipeline waited longer by
-// more than QUEUE_TOLERANCE, the pipeline is queueing somewhere and the budget shrinks by BUDGET_STEP; if
-// they waited the same and every slot was in use, it grows by BUDGET_STEP. Comparing within a round makes
-// the signal independent of when the round happened to fall: the bursts a pan produces supply both bands.
-const BUDGET_STEP = 0.25;
-// Queueing tolerance at GROW_BAND_SAMPLES per band; scaled up for fewer samples, down for more, so that a
-// noisy little round only moves the budget on a strong signal.
-const QUEUE_TOLERANCE = 0.15;
-// A round can end once it holds at least `budget` completions (never fewer than MIN_ROUND) with at least
-// MIN_BAND_SAMPLES in each band. That is enough evidence to shrink on; growing takes GROW_BAND_SAMPLES per
-// band and GROW_ROUNDS consecutive flat rounds, since growing into a queue costs more than staying put.
-// A round that cannot fill both bands within STALE_ROUNDS times its length is discarded, its samples being
-// too old to describe one state of the origin. After a shrink, HOLD_ROUNDS rounds pass before growing.
-const MIN_ROUND = 6;
-const MIN_BAND_SAMPLES = 2;
-const GROW_BAND_SAMPLES = 4;
-const GROW_ROUNDS = 2;
-const STALE_ROUNDS = 6;
-const HOLD_ROUNDS = 4;
+// Only used with tileLoadBudget: 'adaptive'; the default 'fixed' mode uses the protocol limit as is.
+//
+// The per-origin budget adapts to the measured request wait, between MIN_BUDGET and a ceiling: the protocol
+// limit when the protocol is known, CEILING_UNKNOWN when it is a guess, so an undetected origin can grow past
+// UNKNOWN_HTTPS_LIMIT. The controller looks at one round of `budget` completions at a time and splits them by
+// how many requests were in flight when each was dispatched. If the ones dispatched into a fuller pipeline
+// waited longer by more than QUEUE_TOLERANCE, the pipeline is queueing somewhere and the budget shrinks by
+// STEP; if they waited the same and every slot was in use, it grows by STEP.
+//
+// QUEUE_TOLERANCE holds at GROW_BAND_SAMPLES per band and is scaled up for fewer samples, down for more. A
+// round can end once it holds at least `budget` completions (never fewer than MIN_ROUND) with at least
+// MIN_BAND_SAMPLES in each band; growing takes GROW_BAND_SAMPLES per band and GROW_ROUNDS consecutive flat
+// rounds. A round that cannot fill both bands within STALE_ROUNDS times its length is discarded. After a
+// shrink, HOLD_ROUNDS rounds pass before growing.
+const ADAPTIVE = {
+    MIN_BUDGET: 2,
+    CEILING_UNKNOWN: 24,
+    STEP: 0.25,
+    QUEUE_TOLERANCE: 0.15,
+    MIN_ROUND: 6,
+    MIN_BAND_SAMPLES: 2,
+    GROW_BAND_SAMPLES: 4,
+    GROW_ROUNDS: 2,
+    STALE_ROUNDS: 6,
+    HOLD_ROUNDS: 4
+};
 
 // Request latency, as a moving average of the measured waits, tells the tile planner how far ahead of the
 // animation it has to request: a tile asked for now arrives about one latency later. Until an origin has
@@ -107,8 +111,9 @@ const PROTOCOL_ALIASES = {
 /**
  * @class TileLoadScheduler
  * @memberof OpenSeadragon
+ * @private
  * @classdesc Decides how many tile downloads may be in flight, and which tiles they should be. Internal:
- * configured through the viewer's serverProtocol option, not used directly.
+ * configured through the viewer's serverProtocol and tileLoadBudget options, not used directly.
  *
  * There is one instance for the whole page ({@link OpenSeadragon.tileLoadScheduler}), because the limit that
  * matters is per origin and several viewers on a page routinely share one tile server. Dispatch is driven by
@@ -120,14 +125,17 @@ const PROTOCOL_ALIASES = {
  * Because a wish list is rebuilt from scratch every frame, a tile that is no longer wanted simply stops
  * being offered - no queue has to be cleared to abandon it.
  *
- * How many requests an origin carries is decided in two layers. The protocol - stated through the
- * serverProtocol option or detected from resource timing - gives a ceiling: about six for HTTP/1.1, which is
- * all the browser will open, considerably more for HTTP/2 and HTTP/3. Below that ceiling the budget adapts
- * to the wait each request actually sees, compared with how full the pipeline was when it was dispatched:
+ * How many requests an origin carries follows its protocol: about six for HTTP/1.1, which is all the browser
+ * will open, considerably more for HTTP/2 and HTTP/3. The protocol is, in order: stated through the
+ * serverProtocol option; HTTP/1.1 for an http:// origin, since browsers speak HTTP/2 and HTTP/3 only over
+ * TLS; detected from resource timing; or, for an https:// origin that could not be detected, a moderate
+ * guess in between.
+ *
+ * With tileLoadBudget: 'adaptive' (every image on the origin has to ask for it) the budget then adapts to
+ * the wait each request actually sees, compared with how full the pipeline was when it was dispatched:
  * requests that wait longer for having been dispatched behind more others are queueing, and the budget
  * shrinks; requests that wait the same however many are ahead of them are not, and with every slot in use
- * the budget grows. A server that cannot keep up therefore gets fewer requests rather than a longer queue,
- * and an origin whose protocol could not be detected is grown upward from the HTTP/1.1 figure.
+ * the budget grows. The default 'fixed' mode keeps the protocol figure, which is easier to reason about.
  */
 $.TileLoadScheduler = function() {
     // origin -> { inFlight, protocol, probes, limit }, see _recordFor()
@@ -264,6 +272,9 @@ $.TileLoadScheduler.prototype = {
             record.latency = record.latency ?
                 record.latency + LATENCY_SMOOTHING * (waitMs - record.latency) : waitMs;
         }
+        if (!this._isAdaptive(origin)) {
+            return;
+        }
 
         const budget = this.budgetFor(origin);
         // Dispatched into the emptier or the fuller half of the budget.
@@ -275,14 +286,48 @@ $.TileLoadScheduler.prototype = {
             record.highCount++;
         }
         // One decision per round, so a change gets a chance to show before the next.
-        const roundLength = Math.max(budget, MIN_ROUND);
+        const roundLength = Math.max(budget, ADAPTIVE.MIN_ROUND);
         record.roundCount++;
         const samples = Math.min(record.lowCount, record.highCount);
-        if (record.roundCount >= roundLength && samples >= MIN_BAND_SAMPLES) {
+        if (record.roundCount >= roundLength && samples >= ADAPTIVE.MIN_BAND_SAMPLES) {
             this._adjustBudget(origin, record, samples);
-        } else if (record.roundCount >= STALE_ROUNDS * roundLength) {
+        } else if (record.roundCount >= ADAPTIVE.STALE_ROUNDS * roundLength) {
             this._resetRound(record);
         }
+    },
+
+    /**
+     * Book a slot for a tile source's info request (a DZI descriptor, an info.json...). These go out before
+     * any image exists to be scheduled, yet they take a connection from the same browser pool as the tiles:
+     * left uncounted, tiles dispatched into a budget that looks free queue behind them in the browser and time
+     * out. They are not gated - an image cannot request a tile before its info has arrived - and their waits
+     * are not fed to the budget controller, since a descriptor says nothing about tile throughput.
+     *
+     * Booked on the tile source's lifecycle rather than in the transport, so it holds whether the info is
+     * fetched by AJAX, JSONP or an overridden getImageInfo().
+     * @private
+     * @param {String} url of the info request
+     * @param {Number} [maxHoldMs] release the slot after this long at the latest, in case the tile source
+     *   never reports back
+     * @returns {Function} releases the slot; safe to call more than once
+     */
+    bookInfoRequest: function(url, maxHoldMs) {
+        const origin = this.originOf(url);
+        this.noteStart(origin);
+        const _this = this;
+        let booked = true;
+        let timer = null;
+        const release = function() {
+            if (!booked) {
+                return;
+            }
+            booked = false;
+            clearTimeout(timer);
+            _this.noteFinish(origin);
+            _this.pump();
+        };
+        timer = setTimeout(release, maxHoldMs || $.DEFAULT_SETTINGS.timeout);
+        return release;
     },
 
     // private
@@ -300,19 +345,19 @@ $.TileLoadScheduler.prototype = {
         const budget = this.budgetFor(origin);
         const low = record.lowSum / record.lowCount;
         const high = record.highSum / record.highCount;
-        const tolerance = 1 + QUEUE_TOLERANCE * Math.sqrt(GROW_BAND_SAMPLES / samples);
+        const tolerance = 1 + ADAPTIVE.QUEUE_TOLERANCE * Math.sqrt(ADAPTIVE.GROW_BAND_SAMPLES / samples);
 
         if (high > low * tolerance) {
             // Requests dispatched behind more others waited longer: they were queueing - in the browser
             // past its connection limit, at the server, or on the link - and fewer in flight will not
             // slow anything down.
             this._resetRound(record);
-            record.budget = Math.max(MIN_BUDGET, Math.round(budget * (1 - BUDGET_STEP)));
-            record.hold = HOLD_ROUNDS;
+            record.budget = Math.max(ADAPTIVE.MIN_BUDGET, Math.round(budget * (1 - ADAPTIVE.STEP)));
+            record.hold = ADAPTIVE.HOLD_ROUNDS;
             record.flatRounds = 0;
             return;
         }
-        if (samples < GROW_BAND_SAMPLES) {
+        if (samples < ADAPTIVE.GROW_BAND_SAMPLES) {
             // Flat, but on too little to build on: let the round run on.
             return;
         }
@@ -322,10 +367,10 @@ $.TileLoadScheduler.prototype = {
         if (record.hold > 0) {
             record.hold--;
         }
-        if (++record.flatRounds >= GROW_ROUNDS && saturated && budget < ceiling && record.hold === 0) {
+        if (++record.flatRounds >= ADAPTIVE.GROW_ROUNDS && saturated && budget < ceiling && record.hold === 0) {
             // Same wait however full the pipeline, round after round, and every slot was in use: the
             // origin takes more.
-            record.budget = Math.min(ceiling, budget + Math.max(1, Math.round(budget * BUDGET_STEP)));
+            record.budget = Math.min(ceiling, budget + Math.max(1, Math.round(budget * ADAPTIVE.STEP)));
             record.flatRounds = 0;
         }
     },
@@ -356,8 +401,8 @@ $.TileLoadScheduler.prototype = {
     /**
      * The most concurrent requests this origin may ever carry: what its protocol allows, capped by
      * imageLoaderLimit. Scans the registered images, so the answer is cached on the origin and invalidated
-     * by whatever can change it: registration, origin discovery and protocol detection. The budget actually
-     * used sits at or below this, see budgetFor().
+     * by whatever can change it: registration, origin discovery and protocol detection. In the default fixed
+     * mode this is also the budget; in adaptive mode the budget moves at or below it, see budgetFor().
      * @private
      * @param {String} [origin] falsey means the shared budget
      * @returns {Number}
@@ -369,34 +414,47 @@ $.TileLoadScheduler.prototype = {
             return record.limit;
         }
 
-        let limit = Infinity;
-        for (const image of this._images) {
-            // Before its first tile is dispatched an image has no known origin and draws on the shared budget.
-            if ((image._schedulerOrigin || FALLBACK_ORIGIN) !== origin) {
-                continue;
-            }
+        // Before its first tile is dispatched an image has no known origin and draws on the shared budget.
+        const images = this._images.filter(image => (image._schedulerOrigin || FALLBACK_ORIGIN) === origin);
+        // Adaptive only if every image on the origin asks for it, so one image cannot change how another's
+        // tiles are paced behind its back.
+        const adaptive = images.length > 0 && images.every(image => image.tileLoadBudget === 'adaptive');
+        if (adaptive !== record.adaptive) {
+            // A budget learned under the other mode says nothing now; the controller starts over.
+            record.adaptive = adaptive;
+            record.budget = 0;
+            this._resetRound(record);
+            record.hold = 0;
+            record.flatRounds = 0;
+        }
 
-            // An explicit protocol beats a detected one, and where several images disagree about an origin
-            // the most conservative answer wins. Unknown means "probe": the ceiling is generous and the
-            // budget starts low, see budgetFor().
-            const protocol = this.normalizeProtocol(image.serverProtocol) || record.protocol;
-            limit = Math.min(limit, protocol ? BASE_LIMITS[protocol] : PROBE_CEILING);
+        let limit = Infinity;
+        let start = Infinity;
+        for (const image of images) {
+            // Where several images disagree about an origin the most conservative answer wins. An unknown
+            // protocol is a guess: fixed mode keeps it, adaptive mode starts there and may grow past it.
+            const protocol = this._protocolFor(image, origin, record);
+            const known = protocol ? BASE_LIMITS[protocol] : UNKNOWN_HTTPS_LIMIT;
+            limit = Math.min(limit, protocol || !record.adaptive ? known : ADAPTIVE.CEILING_UNKNOWN);
+            start = Math.min(start, known);
 
             // imageLoaderLimit is enforced by the loader queue anyway; matching it here just avoids
             // dispatching tiles that would only sit in that queue.
             const jobLimit = image._imageLoader && image._imageLoader.jobLimit;
             if (jobLimit) {
                 limit = Math.min(limit, jobLimit);
+                start = Math.min(start, jobLimit);
             }
         }
-        record.limit = limit === Infinity ? UNKNOWN_LIMIT : limit;
+        record.limit = limit === Infinity ? FALLBACK_LIMIT : limit;
+        record.start = start === Infinity ? FALLBACK_LIMIT : start;
         return record.limit;
     },
 
     /**
-     * How many requests this origin should carry right now: the adaptive budget, never above limitFor().
-     * A stated or detected protocol is trusted and the budget starts at the ceiling; an unknown one starts
-     * at the HTTP/1.1 figure and is probed upward by the controller in noteFinish().
+     * How many requests this origin should carry right now. In fixed mode, limitFor(). In adaptive mode, the
+     * controller's budget: it starts at the protocol figure (or the https guess) and moves between
+     * ADAPTIVE.MIN_BUDGET and limitFor() as noteFinish() measures the waits.
      * @private
      * @param {String} [origin] falsey means the shared budget
      * @returns {Number}
@@ -404,9 +462,11 @@ $.TileLoadScheduler.prototype = {
     budgetFor: function(origin) {
         const ceiling = this.limitFor(origin);
         const record = this._recordFor(origin);
+        if (!record.adaptive) {
+            return ceiling;
+        }
         if (!record.budget) {
-            record.budget = record.protocol || ceiling < UNKNOWN_LIMIT || this._hasStatedProtocol(origin) ?
-                ceiling : UNKNOWN_LIMIT;
+            record.budget = record.start;
         }
         return Math.min(record.budget, ceiling);
     },
@@ -551,16 +611,25 @@ $.TileLoadScheduler.prototype = {
     },
 
     // private
-    // Whether some image on the origin states its protocol outright, in which case the controller trusts
-    // the table for its starting point instead of probing up from the HTTP/1.1 figure.
-    _hasStatedProtocol: function(origin) {
-        origin = origin || FALLBACK_ORIGIN;
-        for (const image of this._images) {
-            if ((image._schedulerOrigin || FALLBACK_ORIGIN) === origin && this.normalizeProtocol(image.serverProtocol)) {
-                return true;
-            }
-        }
-        return false;
+    // The protocol an image's origin is taken to speak, a key of BASE_LIMITS, or null when it can only be
+    // guessed. In order: stated by the image, implied by an http:// origin (browsers speak HTTP/2 and HTTP/3
+    // only over TLS), detected from resource timing.
+    _protocolFor: function(image, origin, record) {
+        return this.normalizeProtocol(image.serverProtocol) ||
+            (this._isPlainHttp(origin) ? 'http/1.1' : null) ||
+            record.protocol;
+    },
+
+    // private
+    _isPlainHttp: function(origin) {
+        return typeof origin === 'string' && origin.indexOf('http:') === 0;
+    },
+
+    // private
+    // Whether the origin's budget is driven by the controller (tileLoadBudget: 'adaptive' on every image).
+    _isAdaptive: function(origin) {
+        this.limitFor(origin);
+        return this._recordFor(origin).adaptive;
     },
 
     // private
@@ -577,8 +646,11 @@ $.TileLoadScheduler.prototype = {
                 protocol: null,
                 // resource entries seen without a protocol, see MAX_PROTOCOL_PROBES
                 probes: 0,
-                // cached limitFor() answer, 0 when it has to be recomputed
+                // cached limitFor() answers, limit 0 when they have to be recomputed: the ceiling, where an
+                // adaptive budget starts, and whether the origin is adaptive at all
                 limit: 0,
+                start: 0,
+                adaptive: false,
                 // adaptive budget, 0 until budgetFor() initialises it
                 budget: 0,
                 // controller state, see noteFinish() and _adjustBudget()
@@ -619,7 +691,8 @@ $.TileLoadScheduler.prototype = {
     _needsDetection: function() {
         for (const image of this._images) {
             const origin = image._schedulerOrigin;
-            if (!origin || origin === FALLBACK_ORIGIN || this.normalizeProtocol(image.serverProtocol)) {
+            if (!origin || origin === FALLBACK_ORIGIN || this._isPlainHttp(origin) ||
+                this.normalizeProtocol(image.serverProtocol)) {
                 continue;
             }
             const record = this._origins.get(origin);
@@ -637,7 +710,7 @@ $.TileLoadScheduler.prototype = {
         }
         if (typeof PerformanceObserver === 'undefined') {
             $.console.warn('PerformanceObserver not available, tile loading concurrency will use the ' +
-                'conservative default. Set the serverProtocol option explicitly.');
+                'https:// guess. Set the serverProtocol option explicitly.');
             return;
         }
 
@@ -670,7 +743,7 @@ $.TileLoadScheduler.prototype = {
             this._observing = true;
         } catch (e) {
             $.console.warn('Could not observe resource timing, tile loading concurrency will use the ' +
-                'conservative default. Set the serverProtocol option explicitly.', e);
+                'https:// guess. Set the serverProtocol option explicitly.', e);
         }
     },
 
@@ -697,6 +770,7 @@ $.TileLoadScheduler.prototype = {
 
 /**
  * The page-wide tile load scheduler.
+ * @private
  * @member {OpenSeadragon.TileLoadScheduler} tileLoadScheduler
  * @memberof OpenSeadragon
  */

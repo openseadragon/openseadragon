@@ -190,7 +190,7 @@
                 'on the wire now': info(run.backend.inFlight),
                 'queued in browser now': info(run.backend.queue.length),
                 'scheduler ceiling for origin': info(scheduled ? scheduler.limitFor(origin) : NaN),
-                'scheduler budget for origin (adaptive)': info(scheduled ? scheduler.budgetFor(origin) : NaN),
+                'scheduler budget for origin': info(scheduled ? scheduler.budgetFor(origin) : NaN),
                 'scheduler booked for origin': info(scheduled ? scheduler.inFlightFor(origin) : NaN)
             }
         };
@@ -249,6 +249,7 @@
         return {
             label: run.label,
             serverProtocol: run.image ? run.image.serverProtocol : null,
+            tileLoadBudget: run.image && run.image.serverProtocol ? run.image.tileLoadBudget : null,
             summary: flatten(collect(run)),
             hops: run.hops.map(h => ({
                 index: h.index,
@@ -297,15 +298,16 @@
             return;
         }
         const configKeys = ['protocol', 'connections', 'latency', 'workers', 'service', 'jitter', 'bandwidth', 'tileKB'];
-        const runKeys = ['tao', 'hops', 'intervalMin', 'intervalMax', 'immediate', 'seed', 'drawer'];
+        const runKeys = ['tao', 'hops', 'intervalMin', 'intervalMax', 'immediate', 'seed', 'budgetA', 'modeB', 'drawer'];
         const metricKeys = Object.keys(sessions[0].viewers.A.summary);
-        const header = ['session', 'startedAt', 'completed', 'viewer', 'serverProtocol']
+        const header = ['session', 'startedAt', 'completed', 'viewer', 'serverProtocol', 'tileLoadBudget']
             .concat(configKeys, runKeys, metricKeys);
         const lines = [header.map(csvCell).join(',')];
         for (const session of sessions) {
             for (const key of ['A', 'B']) {
                 const viewer = session.viewers[key];
-                const row = [session.index, session.startedAt, session.completed, key, viewer.serverProtocol]
+                const row = [session.index, session.startedAt, session.completed, key, viewer.serverProtocol,
+                    viewer.tileLoadBudget]
                     .concat(configKeys.map(k => session.config.backend[k]))
                     .concat(runKeys.map(k => session.config[k]))
                     .concat(metricKeys.map(k => viewer.summary[k]));
@@ -345,6 +347,8 @@
             intervalMax: num('intervalMax'),
             immediate: num('immediate'),
             seed: num('seed'),
+            budgetA: document.getElementById('budgetA').value,
+            modeB: document.getElementById('modeB').value,
             drawer: document.getElementById('drawer').value
         };
     }
@@ -401,8 +405,18 @@
         const originA = 'https://sim-a-' + runCounter + '.invalid';
         const originB = 'https://sim-b-' + runCounter + '.invalid';
 
-        const runA = new Run('viewer-a', 'A', cfg.backend, { serverProtocol: 'auto', drawer: cfg.drawer }, originA);
-        const runB = new Run('viewer-b', 'B', cfg.backend, { serverProtocol: false, drawer: cfg.drawer }, originB);
+        const optionsA = { serverProtocol: 'auto', tileLoadBudget: cfg.budgetA, drawer: cfg.drawer };
+        const optionsB = cfg.modeB === 'frame' ?
+            { serverProtocol: false, drawer: cfg.drawer } :
+            { serverProtocol: 'auto', tileLoadBudget: cfg.modeB, drawer: cfg.drawer };
+        const titleA = 'A: scheduler, ' + cfg.budgetA;
+        const titleB = cfg.modeB === 'frame' ? 'B: frame-paced' : 'B: scheduler, ' + cfg.modeB;
+        document.getElementById('title-a').textContent = titleA;
+        document.getElementById('title-b').textContent = titleB;
+        document.getElementById('head-a').textContent = titleA;
+        document.getElementById('head-b').textContent = titleB;
+        const runA = new Run('viewer-a', 'A', cfg.backend, optionsA, originA);
+        const runB = new Run('viewer-b', 'B', cfg.backend, optionsB, originB);
         runs = [runA, runB];
         session = { cfg: cfg, hops: [], startedAt: new Date().toISOString(), recorded: false };
 
@@ -410,6 +424,7 @@
             // What the PerformanceObserver would learn from the first response carrying Timing-Allow-Origin.
             // The simulated backend produces no resource timing entries, so the outcome is injected instead.
             OpenSeadragon.tileLoadScheduler.noteProtocol(originA, cfg.backend.protocol);
+            OpenSeadragon.tileLoadScheduler.noteProtocol(originB, cfg.backend.protocol);
         }
 
         log('backend: ' + JSON.stringify(cfg.backend) + ' Timing-Allow-Origin: ' + cfg.tao);

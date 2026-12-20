@@ -340,14 +340,25 @@
   *     instead start at most {@link OpenSeadragon.Options.maxTilesPerFrame} downloads per rendered frame.
   *     An HTTP/1.1 origin is limited to about six connections by the browser itself, so more than that only
   *     queues inside the browser where OpenSeadragon can no longer reprioritize; HTTP/2 and HTTP/3
-  *     multiplex and take considerably more. The protocol sets the ceiling; below it the number of requests
-  *     in flight adapts to what the origin actually keeps up with, so a slow server or a thin link gets
-  *     fewer requests rather than a longer queue.
-  *     `'auto'` reads the protocol from the Performance API, which reports it for same-origin responses and
-  *     for cross-origin responses carrying a `Timing-Allow-Origin` header. Most tile servers do not send one,
-  *     in which case the budget starts at the HTTP/1.1 figure and is grown from there only while the origin
-  *     shows no sign of queueing - state the protocol outright to skip that.
-  *     The budget is counted per origin, so several viewers sharing a tile server share one budget.
+  *     multiplex and take considerably more.
+  *     With `'auto'` the protocol is taken, in order, from: an `http://` origin, which is always HTTP/1.1
+  *     because browsers speak HTTP/2 and HTTP/3 only over TLS; the Performance API, which reports it for
+  *     same-origin responses and for cross-origin responses carrying a `Timing-Allow-Origin` header; and
+  *     otherwise, for an `https://` origin that could not be detected, a moderate guess of 16 requests.
+  *     State the protocol outright to skip the guess.
+  *     The budget is counted per origin, so several viewers sharing a tile server share one budget. An
+  *     image's origin is taken from its first tile URL, so a custom `getTileUrl` that spreads tiles across
+  *     several hosts (domain sharding) has all of them counted against the first host's budget; with HTTP/2
+  *     or HTTP/3 sharding brings nothing, otherwise state `serverProtocol` for the combined capacity.
+  *     See also {@link OpenSeadragon.Options.tileLoadBudget}.
+  *
+  * @property {String} [tileLoadBudget='fixed']
+  *     How the number of tile requests in flight per origin is chosen, when
+  *     {@link OpenSeadragon.Options.serverProtocol} is not `false`. `'fixed'` uses the figure for the
+  *     origin's protocol. `'adaptive'` (experimental) starts there and then follows the measured wait: it
+  *     lowers the budget when requests queue (a slow server or a thin link gets fewer requests rather than a
+  *     longer queue) and raises it while the origin keeps up, up to the protocol figure, or to 24 when the
+  *     protocol is only guessed. An origin is adaptive only if every image loading from it asks for it.
   *
   * @property {Number} [pixelsPerWheelLine=40]
   *     For pixel-resolution scrolling devices, the number of pixels equal to one scroll line.
@@ -578,6 +589,13 @@
   *
   * @property {Number} [maxImageCacheCount=200]
   *     The max number of images we should keep in memory (per drawer).
+  *     With imageCacheAutoGrow, the cache may hold up to four times as many while the view needs them.
+  *
+  * @property {Boolean} [imageCacheAutoGrow=true]
+  *     Grow the image cache past maxImageCacheCount, up to four times that, when the view needs more tiles
+  *     than it holds - that is, when tiles are evicted while still visible, only to be downloaded again.
+  *     Set to false to keep maxImageCacheCount a hard limit, e.g. where memory is tight; a console warning
+  *     then reports when the limit is too small for the view.
   *
   * @property {Number} [timeout=30000]
   *     The max number of milliseconds that an image job may take to complete.
@@ -1464,6 +1482,7 @@ function OpenSeadragon( options ){
             rotationIncrement:      90,
             maxTilesPerFrame:       1,
             serverProtocol:         'auto',
+            tileLoadBudget:         'fixed',
 
             //DEFAULT CONTROL SETTINGS
             showSequenceControl:     true,  //SEQUENCE
@@ -1546,6 +1565,7 @@ function OpenSeadragon( options ){
             //PERFORMANCE SETTINGS
             imageLoaderLimit:       0,
             maxImageCacheCount:     200,
+            imageCacheAutoGrow:     true,
             timeout:                30000,
             tileRetryMax:           0,
             tileRetryDelay:         2500,

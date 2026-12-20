@@ -782,6 +782,11 @@ function _startJob(loader, job, delay) {
             if (index > -1) {
                 loader._retryTimers.splice(index, 1);
             }
+            // The slot was held through the delay, but the wait is ours, not the origin's: timing it would
+            // feed tileRetryDelay into the latency the scheduler plans with and budgets by.
+            if (job._originBooked) {
+                job._bookedAt = $.now();
+            }
             job.start();
         }, delay);
         loader._retryTimers.push(pending);
@@ -814,7 +819,8 @@ function _submitJob(loader, job) {
  * Called when the job is created rather than when its request reaches the wire: a job waiting behind
  * jobLimit, or staged for batching, is work already committed to, and a scheduler that could not see it
  * would keep handing out more. A parent BatchImageJob has no tile of its own and is never booked: its
- * children are booked individually.
+ * children are booked individually. A delayed retry is booked before its delay and re-stamped (_bookedAt)
+ * when it actually starts, see _startJob().
  * @method
  * @private
  * @param {OpenSeadragon.ImageJob|BatchImageJob} job

@@ -442,6 +442,72 @@
         done();
     });
 
+    // ----------
+    QUnit.test('imageCacheAutoGrow: evicting tiles still in view grows the cache up to 4x', function (assert) {
+        const cache = new OpenSeadragon.TileCache({ maxImageCacheCount: 10 });
+        const passStart = OpenSeadragon.now();
+        cache.noteUpdatePass(passStart);
+        const inView = { lastTouchTime: passStart };
+        const offView = { lastTouchTime: passStart - 1 };
+
+        for (let i = 0; i < 100; i++) {
+            cache._noteEviction(offView);
+        }
+        assert.equal(cache.getMaxCacheItemCount(), 10, 'Evicting tiles the view has left changes nothing.');
+
+        for (let i = 0; i < 7; i++) {
+            cache._noteEviction(inView);
+        }
+        assert.equal(cache.getMaxCacheItemCount(), 10, 'A few in-view evictions are tolerated.');
+        cache._noteEviction(inView);
+        assert.equal(cache.getMaxCacheItemCount(), 15, 'Sustained in-view evictions grow the cache by half.');
+
+        const warn = OpenSeadragon.console.warn;
+        let warnings = 0;
+        OpenSeadragon.console.warn = function () {
+            warnings++;
+        };
+        try {
+            for (let i = 0; i < 200; i++) {
+                cache._noteEviction(inView);
+            }
+        } finally {
+            OpenSeadragon.console.warn = warn;
+        }
+        assert.equal(cache.getMaxCacheItemCount(), 40, 'Growth stops at four times maxImageCacheCount.');
+        assert.equal(warnings, 1, 'Thrashing at the ceiling is reported once.');
+    });
+
+    QUnit.test('imageCacheAutoGrow: false keeps maxImageCacheCount a hard limit', function (assert) {
+        const cache = new OpenSeadragon.TileCache({ maxImageCacheCount: 10, imageCacheAutoGrow: false });
+        const passStart = OpenSeadragon.now();
+        cache.noteUpdatePass(passStart);
+
+        const warn = OpenSeadragon.console.warn;
+        let warnings = 0;
+        OpenSeadragon.console.warn = function () {
+            warnings++;
+        };
+        try {
+            for (let i = 0; i < 50; i++) {
+                cache._noteEviction({ lastTouchTime: passStart });
+            }
+        } finally {
+            OpenSeadragon.console.warn = warn;
+        }
+        assert.equal(cache.getMaxCacheItemCount(), 10, 'The cache does not grow.');
+        assert.equal(warnings, 1, 'The thrashing is still reported, once.');
+    });
+
+    QUnit.test('imageCacheAutoGrow: a cache outside a viewer never grows', function (assert) {
+        // Without update passes there is no telling a visible tile from one the view has left.
+        const cache = new OpenSeadragon.TileCache({ maxImageCacheCount: 10 });
+        for (let i = 0; i < 50; i++) {
+            cache._noteEviction({ lastTouchTime: OpenSeadragon.now() });
+        }
+        assert.equal(cache.getMaxCacheItemCount(), 10, 'The cache keeps its size.');
+    });
+
     // Tile API and cache interaction
     QUnit.test('Tile: basic rendering & test setup (sync drawer)', function (test) {
         const done = test.async();

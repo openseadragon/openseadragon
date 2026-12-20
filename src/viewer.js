@@ -534,7 +534,8 @@ $.Viewer = function( options ) {
     // Create the tile cache
     this.tileCache = new $.TileCache({
         viewer: this,
-        maxImageCacheCount: this.maxImageCacheCount
+        maxImageCacheCount: this.maxImageCacheCount,
+        imageCacheAutoGrow: this.imageCacheAutoGrow
     });
 
     //Create the drawer based on selected options
@@ -639,6 +640,10 @@ $.Viewer = function( options ) {
             loadTilesWithAjax: this.loadTilesWithAjax,
             ajaxHeaders:       this.ajaxHeaders,
             ajaxWithCredentials: this.ajaxWithCredentials,
+            // The navigator loads from the same origin: left at the defaults, a fixed-budget navigator would
+            // keep an adaptive viewer's origin fixed, see TileLoadScheduler#limitFor.
+            serverProtocol:    this.serverProtocol,
+            tileLoadBudget:    this.tileLoadBudget,
         });
 
         this.navigator.addOnceHandler('drawer-error', (event) => {
@@ -2051,6 +2056,8 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
      * and can be used to for example draw custom data in offscreen fashion by instantiating
      * offscreen drawer, creating detached tiled images, forcing them to load certain region
      * and calling drawer.draw([my tiled images]).
+     * A detached image is not destroyed with the viewer or the world: call its destroy() once it is no longer
+     * needed, or the tile load scheduler, which lives for the page, keeps it and its viewer alive.
      * @param {OpenSeadragon.TileSourceSpecifier} options options to create the image. Some properties
      *   are unused, these properties drive how the image is inserted into the world, and therefore
      *   they are not used in the pure creation of the TiledImage.
@@ -2087,6 +2094,7 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                 wrapVertical: this.wrapVertical,
                 maxTilesPerFrame: this.maxTilesPerFrame,
                 serverProtocol: this.serverProtocol,
+                tileLoadBudget: this.tileLoadBudget,
                 loadDestinationTilesOnAnimation: this.loadDestinationTilesOnAnimation,
                 immediateRender: this.immediateRender,
                 blendTime: this.blendTime,
@@ -2105,9 +2113,11 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                 originalDataType: options.originalDataType
             });
 
-            options.success({
-                item: tiledImage
-            });
+            if (options.success) {
+                options.success({
+                    item: tiledImage
+                });
+            }
             return tiledImage;
         }).catch(e => {
             if (options.error) {
@@ -4537,6 +4547,8 @@ function updateOnce( viewer ) {
     }
 
     const viewportChange = viewer.viewport.update() || viewerWasResized;
+    // Tiles the update pass reaches are touched from here on; the cache uses this to detect thrashing.
+    viewer.tileCache.noteUpdatePass($.now());
     let animated = viewer.world.update(viewportChange) || viewportChange;
     // Whether the set of wanted tiles could have moved, so that queued jobs might be stale.
     const tileSelectionChanged = viewer.world.tileSelectionChanged() || viewportChange;

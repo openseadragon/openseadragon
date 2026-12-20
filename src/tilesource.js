@@ -226,6 +226,11 @@ $.TileSource = function( options ) {
         this.maxLevel    = 0;
         this.ready       = false;
         this._uniqueIdentifier = this.url;
+        // The info request shares the browser's connection pool with tile downloads, so the page-wide
+        // scheduler counts it against its origin until the source reports back, however it is fetched.
+        const releaseInfoSlot = $.tileLoadScheduler.bookInfoRequest(this.url, this.timeout);
+        this.addOnceHandler('ready', releaseInfoSlot);
+        this.addOnceHandler('open-failed', releaseInfoSlot);
         //configuration via url implies the extending class
         //implements and 'configure'
         setTimeout(() => this.getImageInfo(this.url)); //needs async in case someone exits immediately

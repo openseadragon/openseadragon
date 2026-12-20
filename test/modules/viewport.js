@@ -810,6 +810,51 @@
         viewer.open(DZI_PATH);
     });
 
+    QUnit.test('a drag-pan is not retargeting, a burst of zooms is', function(assert) {
+        const done = assert.async();
+        const openHandler = function() {
+            viewer.removeHandler('open', openHandler);
+            const viewport = viewer.viewport;
+
+            // A fake clock, so every step is exactly one 60 Hz frame apart.
+            const realNow = OpenSeadragon.now;
+            let t = realNow() + 10000;
+            OpenSeadragon.now = function() {
+                return t;
+            };
+
+            try {
+                // A mouse drag (flickEnabled off) pans with animation on every pointer move.
+                for (let i = 0; i < 20; i++) {
+                    t += 16;
+                    viewport.update();
+                    viewport.panBy(new OpenSeadragon.Point(0.001, 0), false);
+                }
+                t += 16;
+                viewport.update();
+                assert.notOk(viewport._isRetargeting(t),
+                    'Continuous panning keeps the destination settled, so its full-resolution tiles load.');
+
+                t += 1000;
+                viewport.update();
+                // A burst of wheel zooms keeps moving where the animation is heading.
+                for (let i = 0; i < 5; i++) {
+                    t += 16;
+                    viewport.update();
+                    viewport.zoomBy(1.1, null, false);
+                }
+                t += 16;
+                viewport.update();
+                assert.ok(viewport._isRetargeting(t), 'A burst of zooms is retargeting.');
+            } finally {
+                OpenSeadragon.now = realNow;
+            }
+            done();
+        };
+        viewer.addHandler('open', openHandler);
+        viewer.open(DZI_PATH);
+    });
+
     QUnit.test('panBy flipped', function(assert) {
         const done = assert.async();
         const openHandler = function(event) {

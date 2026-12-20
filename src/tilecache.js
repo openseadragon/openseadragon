@@ -44,6 +44,15 @@
     // next invalidation routine.
     const INTERNAL_CACHE_RETRY_INTERVAL = 1000;
 
+    // Thrash detection, see TileCache#_noteEviction: this many evictions of tiles still in view within
+    // THRASH_WINDOW_MS mean the cache is too small for the view. It then grows by AUTO_GROW_STEP, up to
+    // AUTO_GROW_CEILING times maxImageCacheCount: the limit counts tiles, not bytes, and a decoded 256px tile
+    // is about 256 kB, so the ceiling is what keeps a huge view from taking all memory.
+    const THRASH_EVICTIONS = 8;
+    const THRASH_WINDOW_MS = 1000;
+    const AUTO_GROW_STEP = 1.5;
+    const AUTO_GROW_CEILING = 4;
+
     /**
      * Duck-typed promise test. Deliberately broader than either idiom used elsewhere in the
      * library: $.type(x) === "promise" matches native promises but not the $.Promise fallback
@@ -1206,6 +1215,15 @@
             options = options || {};
 
             this._maxCacheItemCount = options.maxImageCacheCount || $.DEFAULT_SETTINGS.maxImageCacheCount;
+            // Thrash detection, see _noteEviction(): the configured size, whether the cache may grow past it,
+            // the start of the viewer's latest update pass, and the in-view evictions of the current window.
+            this._baseCacheItemCount = this._maxCacheItemCount;
+            this._autoGrow = options.imageCacheAutoGrow === undefined ?
+                $.DEFAULT_SETTINGS.imageCacheAutoGrow : !!options.imageCacheAutoGrow;
+            this._updatePassStart = 0;
+            this._thrashWindowStart = 0;
+            this._thrashCount = 0;
+            this._thrashWarned = false;
             // requestInvalidate() touches this private property due to performance reasons
             this._tilesLoaded = [];
             this._zombiesLoaded = [];
@@ -1517,6 +1535,59 @@
             }
         }
 
+        /**
+         * Mark the start of a viewer update pass. Every tile the pass reaches is touched at or after this
+         * time, which is what lets an eviction tell a tile still in view from one the view has left.
+         * @private
+         * @param {Number} time
+         */
+        noteUpdatePass(time) {
+            this._updatePassStart = time;
+        }
+
+        /**
+         * The current item limit; above maxImageCacheCount when the cache has grown, see imageCacheAutoGrow.
+         * @returns {Number}
+         */
+        getMaxCacheItemCount() {
+            return this._maxCacheItemCount;
+        }
+
+        /**
+         * Thrash detection. Eviction takes the least recently touched tile, so if even that one was touched by
+         * the latest update pass, every tile in the cache is in view: the view needs more tiles than the cache
+         * holds, and the evicted tile will be requested again. A few of these within a short window (a zoom
+         * briefly shows two levels) are tolerated; past that the cache grows, up to a fixed multiple of
+         * maxImageCacheCount, and once it cannot grow further a warning says so.
+         * @private
+         * @param {OpenSeadragon.Tile} evicted
+         */
+        _noteEviction(evicted) {
+            if (!this._updatePassStart || !(evicted.lastTouchTime >= this._updatePassStart)) {
+                return;
+            }
+            const now = $.now();
+            if (now - this._thrashWindowStart > THRASH_WINDOW_MS) {
+                this._thrashWindowStart = now;
+                this._thrashCount = 0;
+            }
+            if (++this._thrashCount < THRASH_EVICTIONS) {
+                return;
+            }
+            this._thrashWindowStart = now;
+            this._thrashCount = 0;
+
+            const ceiling = this._autoGrow ? this._baseCacheItemCount * AUTO_GROW_CEILING : this._baseCacheItemCount;
+            if (this._maxCacheItemCount < ceiling) {
+                this._maxCacheItemCount = Math.min(ceiling, Math.ceil(this._maxCacheItemCount * AUTO_GROW_STEP));
+            } else if (!this._thrashWarned) {
+                this._thrashWarned = true;
+                $.console.warn('[TileCache] The view needs more tiles than the cache holds (' +
+                    this._maxCacheItemCount + '), so tiles are evicted while still visible and downloaded again. ' +
+                    'Raise maxImageCacheCount' + (this._autoGrow ? '.' : ' or enable imageCacheAutoGrow.'));
+            }
+        }
+
         _freeOldRecordRoutine(theTile, cutoff) {
             let insertionIndex = this._tilesLoaded.length,
                 worstTileIndex = -1;
@@ -1564,6 +1635,7 @@
                     }
 
                     if (worstTile && worstTileIndex >= 0) {
+                        this._noteEviction(worstTile);
                         this._unloadTile(worstTile, true);
                         insertionIndex = worstTileIndex;
                     }

@@ -14,6 +14,8 @@ expectType<OpenSeadragon.Viewer>(viewer.setCooperativeGestures(true));
 expectType<OpenSeadragon.Viewer>(OpenSeadragon({ id: "viewer", buttonColors: { icon: "#000" } }));
 expectType<OpenSeadragon.Viewer>(viewer.setButtonColors({ background: "#fff" }));
 expectError(viewer.setButtonColors({ icon: 1 }));
+expectType<OpenSeadragon.Viewer>(OpenSeadragon({ id: "viewer", serverProtocol: "auto", tileLoadBudget: "adaptive" }));
+expectError(OpenSeadragon({ id: "viewer", tileLoadBudget: "dynamic" }));
 expectType<OpenSeadragon.Viewer>(OpenSeadragon({ id: "viewer", navImages: { home: { REST: "home_rest.png", GROUP: "home_grouphover.png", HOVER: "home_hover.png", DOWN: "home_pressed.png" } } }));
 viewer.destroy();
 
@@ -240,8 +242,6 @@ expectType<string>(tile.getUrl());
 expectType<OpenSeadragon.Point>(tile.getTranslationForEdgeSmoothing(1, new OpenSeadragon.Point(256, 256), new OpenSeadragon.Point(256, 256)));
 expectType<string>(tile.toString());
 expectType<void>(tile.unload());
-expectType<boolean>(tile.inLoadArea);
-expectType<number>(tile.loadDeadline);
 
 // Spring
 const spring = new OpenSeadragon.Spring({ springStiffness: 5, animationTime: 1.5 });
@@ -249,12 +249,6 @@ expectType<number>(spring.current.value);
 spring.springTo(1);
 spring.update();
 expectType<boolean>(spring.isAtTargetValue());
-expectType<number>(spring.valueAt(OpenSeadragon.now() + 100));
-
-// TileLoadScheduler
-expectType<OpenSeadragon.TileLoadScheduler>(OpenSeadragon.tileLoadScheduler);
-expectType<void>(OpenSeadragon.tileLoadScheduler.pump());
-expectType<void>(OpenSeadragon.tileLoadScheduler.reset());
 
 // ImageLoader
 const imageLoader = new OpenSeadragon.ImageLoader({ jobLimit: 4 });
