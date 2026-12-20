@@ -1,0 +1,17 @@
+# HTTP/3 front for local testing, using the bench server's self-signed certificate.
+# In docker compose: mounted as /etc/caddy/Caddyfile. Natively:
+#   BENCH_UPSTREAM=localhost:8101 BENCH_CERT_DIR=test/bench/certs caddy run --config test/bench/Caddyfile.local
+{
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$BENCH_SITE:localhost:8443} {
+	tls {$BENCH_CERT_DIR:/certs}/cert.pem {$BENCH_CERT_DIR:/certs}/key.pem
+	reverse_proxy {$BENCH_UPSTREAM:bench:8101} {
+		# Lets the bench server count requests by the protocol the browser actually used.
+		header_up X-Bench-Proto {http.request.proto}
+	}
+}

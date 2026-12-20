@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>OpenSeadragon tile bench</title>
+    <style>
+        body { font-family: sans-serif; margin: 8px; }
+        #viewer { width: 1024px; height: 768px; background: #000; }
+        #status { font-family: monospace; margin: 6px 0; }
+        #out { font-family: monospace; font-size: 12px; white-space: pre; max-width: 1024px; overflow: auto; }
+        .help { color: #555; font-size: 13px; max-width: 1024px; }
+    </style>
+    <script src="/bench/scenarios.js"></script>
+    <script src="/bench/bench.js" defer></script>
+</head>
+<body>
+    <div class="help">
+        Query parameters: <code>scenario</code> (single-large, grid-20, grid-60, stacked-20),
+        <code>origin</code> (http, https1, h2, h3 or a full URL), <code>build</code> (current, baseline, ...),
+        any OpenSeadragon option (<code>serverProtocol=false</code>, <code>tileLoadBudget=adaptive</code>,
+        <code>maxImageCacheCount=2000</code>), any server key (<code>delay</code>, <code>workers</code>,
+        <code>info</code>, <code>kb</code>, <code>tao</code>, <code>fail</code>), layout keys (<code>layout</code>,
+        <code>count</code>, <code>cols</code>, <code>size</code>, <code>tile</code>), <code>timeout</code> (ms).
+        Example: <a href="?scenario=single-large&amp;origin=h2">?scenario=single-large&amp;origin=h2</a>
+    </div>
+    <div id="status">starting…</div>
+    <div id="viewer"></div>
+    <div id="out"></div>
+</body>
+</html>

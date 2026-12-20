@@ -1,0 +1,7 @@
+# The build context is the repository root; send only what the image needs.
+*
+!test/bench
+!build/openseadragon
+test/bench/certs
+test/bench/results
+test/bench/builds

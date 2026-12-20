@@ -1,0 +1,47 @@
+# Tile bench server plus a Caddy front for HTTP/3.
+#   npx grunt build
+#   docker compose -f test/bench/docker-compose.yml up --build
+#   node test/bench/run.js --remote localhost --origins http,https1,h2,h3
+# Remote with a real certificate for h3: BENCH_SITE=bench.example.org:8443 CADDYFILE=Caddyfile ACME_EMAIL=you@example.org,
+# and publish port 80 for the ACME challenge (see README.md).
+services:
+  bench:
+    build:
+      context: ../..
+      dockerfile: test/bench/Dockerfile
+    environment:
+      - BENCH_ARGS=${BENCH_ARGS:-}
+    ports:
+      - "8100:8100"
+      - "8101:8101"
+      - "8102:8102"
+      - "8103:8103"
+    volumes:
+      # Bind mounts, so the generated certificate is on the host for the runner's SPKI allow-list,
+      # and baseline builds can be dropped into test/bench/builds/.
+      - ./certs:/app/test/bench/certs
+      - ./builds:/builds:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8100/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      retries: 30
+  caddy:
+    image: caddy:2
+    depends_on:
+      bench:
+        condition: service_healthy
+    environment:
+      - BENCH_SITE=${BENCH_SITE:-localhost:8443}
+      - BENCH_UPSTREAM=bench:8101
+      - BENCH_CERT_DIR=/certs
+      - ACME_EMAIL=${ACME_EMAIL:-}
+    ports:
+      - "8443:8443/tcp"
+      - "8443:8443/udp"
+      # - "80:80"   # needed for the ACME HTTP challenge with CADDYFILE=Caddyfile
+    volumes:
+      - ./${CADDYFILE:-Caddyfile.local}:/etc/caddy/Caddyfile:ro
+      - ./certs:/certs:ro
+      - caddy_data:/data
+volumes:
+  caddy_data: {}
