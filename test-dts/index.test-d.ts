@@ -27,6 +27,8 @@ viewer.viewport.zoomTo(2);
 viewer.viewport.panTo(new OpenSeadragon.Point(0.5, 0.5));
 viewer.viewport.setRotation(45);
 viewer.viewport.setFlip(true);
+expectType<OpenSeadragon.Viewport>(viewer.viewport.setMinZoomLevel(1));
+expectType<OpenSeadragon.Viewport>(viewer.viewport.setMaxZoomLevel(null, true, true));
 expectType<OpenSeadragon.Point>(viewer.viewport.viewportToImageCoordinates(0.5, 0.5));
 expectType<OpenSeadragon.Point>(viewer.viewport.imageToViewportCoordinates(100, 100));
 expectType<OpenSeadragon.Rect>(viewer.viewport.getHomeBounds());

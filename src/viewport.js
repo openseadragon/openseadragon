@@ -1837,6 +1837,66 @@ $.Viewport.prototype = {
         }
     },
 
+    /**
+     * Sets the minimum zoom level, as in {@link OpenSeadragon.Options}.minZoomLevel
+     * @function
+     * @param {?Number} level - Minimum zoom level, or null to go back to the limit given by
+     * minZoomImageRatio
+     * @param {Boolean} [applyConstraints=true] - Apply constraints after setting the level;
+     * Takes effect only if current zoom is less than the new minimum zoom
+     * @param {Boolean} [immediately=false] - Whether to skip the animation to the new zoom
+     * @returns {OpenSeadragon.Viewport} Chainable.
+     */
+    setMinZoomLevel: function(level, applyConstraints = true, immediately = false) {
+        $.console.assert(!isNaN(level), "[Viewport.setMinZoomLevel] level must be a number or null");
+
+        if (isNaN(level)) {
+            return this;
+        }
+
+        this.minZoomLevel = level;
+
+        if (applyConstraints && this.getZoom() < this.getMinZoom()) {
+            this.applyConstraints(immediately);
+        }
+
+        if (this.viewer) {
+            this.viewer._updateZoomButtons();
+        }
+
+        return this;
+    },
+
+    /**
+     * Sets the maximum zoom level, as in {@link OpenSeadragon.Options}.maxZoomLevel
+     * @function
+     * @param {?Number} level - Maximum zoom level, or null to go back to the limit given by
+     * maxZoomPixelRatio
+     * @param {Boolean} [applyConstraints=true] - Apply constraints after setting the level;
+     * Takes effect only if current zoom is greater than the new maximum zoom
+     * @param {Boolean} [immediately=false] - Whether to skip the animation to the new zoom
+     * @returns {OpenSeadragon.Viewport} Chainable.
+     */
+    setMaxZoomLevel: function(level, applyConstraints = true, immediately = false) {
+        $.console.assert(!isNaN(level), "[Viewport.setMaxZoomLevel] level must be a number or null");
+
+        if (isNaN(level)) {
+            return this;
+        }
+
+        this.maxZoomLevel = level;
+
+        if (applyConstraints && this.getZoom() > this.getMaxZoom()) {
+            this.applyConstraints(immediately);
+        }
+
+        if (this.viewer) {
+            this.viewer._updateZoomButtons();
+        }
+
+        return this;
+    },
+
 };
 
 }( OpenSeadragon ));

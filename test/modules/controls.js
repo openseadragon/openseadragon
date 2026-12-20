@@ -223,6 +223,34 @@
         viewer.open('/test/data/testpattern.dzi');
     });
 
+    QUnit.test('ZoomControlUpdatesWhenZoomLevelLimitsChange', function (assert) {
+        const done = assert.async();
+        const openHandler = function () {
+            viewer.removeHandler('open', openHandler);
+            viewer.addOnceHandler('viewport-change', function () {
+                viewer.viewport.setMaxZoomLevel(2);
+                assert.ok(viewer.zoomInButton.isDisabled(), "zoomIn button should be disabled once max zoom drops to the current zoom");
+                viewer.viewport.setMaxZoomLevel(4);
+                assert.ok(!viewer.zoomInButton.isDisabled(), "zoomIn button should be enabled once max zoom rises");
+                viewer.viewport.setMinZoomLevel(2);
+                assert.ok(viewer.zoomOutButton.isDisabled(), "zoomOut button should be disabled once min zoom rises to the current zoom");
+                viewer.viewport.setMinZoomLevel(1);
+                assert.ok(!viewer.zoomOutButton.isDisabled(), "zoomOut button should be enabled once min zoom drops");
+                done();
+            });
+            viewer.viewport.zoomTo(2, null, true);
+        };
+
+        viewer = OpenSeadragon({
+            id:             'controlsTests',
+            prefixUrl:      '/build/openseadragon/images/',
+            springStiffness: 100, // Faster animation = faster tests
+            showZoomControl: true
+        });
+        viewer.addHandler('open', openHandler);
+        viewer.open('/test/data/testpattern.dzi');
+    });
+
     QUnit.test('ZoomControlKeepsManualDisable', function (assert) {
         const done = assert.async();
         const openHandler = function () {
