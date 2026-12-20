@@ -226,8 +226,7 @@ $.TileSource = function( options ) {
         this.maxLevel    = 0;
         this.ready       = false;
         this._uniqueIdentifier = this.url;
-        // The info request shares the browser's connection pool with tile downloads, so the page-wide
-        // scheduler counts it against its origin until the source reports back, however it is fetched.
+        // The info request uses the same connections as tiles, so it holds a slot of its origin.
         const releaseInfoSlot = $.tileLoadScheduler.bookInfoRequest(this.url, this.timeout);
         this.addOnceHandler('ready', releaseInfoSlot);
         this.addOnceHandler('open-failed', releaseInfoSlot);

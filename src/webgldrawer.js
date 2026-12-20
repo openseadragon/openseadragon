@@ -1696,12 +1696,9 @@
         }
 
         /**
-         * Taint test for canvas tile data, done for the first canvas tile of each TiledImage only.
-         * $.isCanvasTainted() reads a pixel back, which forces a GPU readback of the whole tile canvas: done
-         * per tile it cost more main-thread time than everything else together when many layers load at
-         * once. All tiles of a TiledImage come from one source under one crossOriginPolicy, so the first one
-         * answers for the rest - and a later tainted canvas is still caught, since texImage2D() refuses it
-         * and createTexture() returns null, which falls back the same way.
+         * Taint test for the first canvas tile of each TiledImage only: the test forces a GPU readback, and
+         * all tiles of an image share one source and crossOriginPolicy. A later tainted canvas still fails
+         * in texImage2D().
          * @private
          * @param {OpenSeadragon.TiledImage} tiledImage
          * @param {HTMLCanvasElement|OffscreenCanvas} canvas

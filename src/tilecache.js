@@ -44,15 +44,6 @@
     // next invalidation routine.
     const INTERNAL_CACHE_RETRY_INTERVAL = 1000;
 
-    // Thrash detection, see TileCache#_noteEviction: this many evictions of tiles still in view within
-    // THRASH_WINDOW_MS mean the cache is too small for the view. It then grows by AUTO_GROW_STEP, up to
-    // AUTO_GROW_CEILING times maxImageCacheCount: the limit counts tiles, not bytes, and a decoded 256px tile
-    // is about 256 kB, so the ceiling is what keeps a huge view from taking all memory.
-    const THRASH_EVICTIONS = 8;
-    const THRASH_WINDOW_MS = 1000;
-    const AUTO_GROW_STEP = 1.5;
-    const AUTO_GROW_CEILING = 4;
-
     /**
      * Duck-typed promise test. Deliberately broader than either idiom used elsewhere in the
      * library: $.type(x) === "promise" matches native promises but not the $.Promise fallback
@@ -1215,21 +1206,15 @@
             options = options || {};
 
             this._maxCacheItemCount = options.maxImageCacheCount || $.DEFAULT_SETTINGS.maxImageCacheCount;
-            // Thrash detection, see _noteEviction(): the configured size, whether the cache may grow past it,
-            // the start of the viewer's latest update pass, and the in-view evictions of the current window.
-            this._baseCacheItemCount = this._maxCacheItemCount;
-            this._autoGrow = options.imageCacheAutoGrow === undefined ?
-                $.DEFAULT_SETTINGS.imageCacheAutoGrow : !!options.imageCacheAutoGrow;
-            this._updatePassStart = 0;
-            this._thrashWindowStart = 0;
-            this._thrashCount = 0;
-            this._thrashWarned = false;
             // requestInvalidate() touches this private property due to performance reasons
             this._tilesLoaded = [];
             this._zombiesLoaded = [];
             this._zombiesLoadedCount = 0;
             this._cachesLoaded = [];
             this._cachesLoadedCount = 0;
+            // Bumped whenever a cache record or a tile is added, renamed or released. A TiledImage compares it
+            // to tell whether the tile selection it built earlier still holds, see TiledImage#_canReuseTileSelection.
+            this._generation = 0;
         }
 
         /**
@@ -1270,6 +1255,7 @@
          * @returns {OpenSeadragon.CacheRecord} - The cache record the tile was attached to.
          */
         cacheTile(options) {
+            this._generation++;
             $.console.assert(options, "[TileCache.cacheTile] options is required");
             const theTile = options.tile;
             $.console.assert(theTile, "[TileCache.cacheTile] options.tile is required");
@@ -1346,6 +1332,7 @@
          * @return {OpenSeadragon.CacheRecord | null}
          */
         renameCache(options) {
+            this._generation++;
             const newKey = options.newCacheKey,
                 oldKey = options.oldCacheKey;
             let originalCache = this._cachesLoaded[oldKey];
@@ -1396,6 +1383,7 @@
          * @private
          */
         cloneCache(options) {
+            this._generation++;
             const theTile = options.tile;
             const cacheKey = options.copyTargetKey;
             const cacheRecord = this._cachesLoaded[cacheKey] || this._zombiesLoaded[cacheKey];
@@ -1429,6 +1417,7 @@
          * @private
          */
         injectCache(options) {
+            this._generation++;
             const targetKey = options.targetKey,
                 tile = options.tile;
             if (!options.tileAllowNotLoaded && !tile.loaded && !tile.loading) {
@@ -1483,6 +1472,7 @@
          * @private
          */
         replaceCache(options) {
+            this._generation++;
             const victimKey = options.victimKey,
                 consumerKey = options.consumerKey,
                 victim = this._cachesLoaded[victimKey],
@@ -1526,65 +1516,13 @@
          * @private
          */
         restoreTilesThatShareOriginalCache(tile, originalCache, freeIfUnused) {
+            this._generation++;
             for (const t of originalCache._tiles) {
                 if (t.cacheKey !== t.originalCacheKey) {
                     this.unloadCacheForTile(t, t.cacheKey, freeIfUnused, true);
                     delete t._caches[t.cacheKey];
                     t.cacheKey = t.originalCacheKey;
                 }
-            }
-        }
-
-        /**
-         * Mark the start of a viewer update pass. Every tile the pass reaches is touched at or after this
-         * time, which is what lets an eviction tell a tile still in view from one the view has left.
-         * @private
-         * @param {Number} time
-         */
-        noteUpdatePass(time) {
-            this._updatePassStart = time;
-        }
-
-        /**
-         * The current item limit; above maxImageCacheCount when the cache has grown, see imageCacheAutoGrow.
-         * @returns {Number}
-         */
-        getMaxCacheItemCount() {
-            return this._maxCacheItemCount;
-        }
-
-        /**
-         * Thrash detection. Eviction takes the least recently touched tile, so if even that one was touched by
-         * the latest update pass, every tile in the cache is in view: the view needs more tiles than the cache
-         * holds, and the evicted tile will be requested again. A few of these within a short window (a zoom
-         * briefly shows two levels) are tolerated; past that the cache grows, up to a fixed multiple of
-         * maxImageCacheCount, and once it cannot grow further a warning says so.
-         * @private
-         * @param {OpenSeadragon.Tile} evicted
-         */
-        _noteEviction(evicted) {
-            if (!this._updatePassStart || !(evicted.lastTouchTime >= this._updatePassStart)) {
-                return;
-            }
-            const now = $.now();
-            if (now - this._thrashWindowStart > THRASH_WINDOW_MS) {
-                this._thrashWindowStart = now;
-                this._thrashCount = 0;
-            }
-            if (++this._thrashCount < THRASH_EVICTIONS) {
-                return;
-            }
-            this._thrashWindowStart = now;
-            this._thrashCount = 0;
-
-            const ceiling = this._autoGrow ? this._baseCacheItemCount * AUTO_GROW_CEILING : this._baseCacheItemCount;
-            if (this._maxCacheItemCount < ceiling) {
-                this._maxCacheItemCount = Math.min(ceiling, Math.ceil(this._maxCacheItemCount * AUTO_GROW_STEP));
-            } else if (!this._thrashWarned) {
-                this._thrashWarned = true;
-                $.console.warn('[TileCache] The view needs more tiles than the cache holds (' +
-                    this._maxCacheItemCount + '), so tiles are evicted while still visible and downloaded again. ' +
-                    'Raise maxImageCacheCount' + (this._autoGrow ? '.' : ' or enable imageCacheAutoGrow.'));
             }
         }
 
@@ -1635,7 +1573,6 @@
                     }
 
                     if (worstTile && worstTileIndex >= 0) {
-                        this._noteEviction(worstTile);
                         this._unloadTile(worstTile, true);
                         insertionIndex = worstTileIndex;
                     }
@@ -1651,6 +1588,7 @@
         }
 
         _handleBrokenCacheRecord(cache) {
+            this._generation++;
             if (!cache) {
                 return;
             }
@@ -1693,6 +1631,7 @@
          * @param {OpenSeadragon.TiledImage} tiledImage
          */
         clearTilesFor(tiledImage) {
+            this._generation++;
             $.console.assert(tiledImage, '[TileCache.clearTilesFor] tiledImage is required');
             let tile;
 
@@ -1725,6 +1664,7 @@
          * @param {boolean} withZombies
          */
         clear(withZombies = true) {
+            this._generation++;
             for (const zombie in this._zombiesLoaded) {
                 this._zombiesLoaded[zombie].destroy();
             }
@@ -1808,6 +1748,7 @@
          * @param {OpenSeadragon.CacheRecord} cache
          */
         safeUnloadCache(cache) {
+            this._generation++;
             if (cache && !cache._destroyed && cache.getTileCount() < 1) {
                 for (const i in this._zombiesLoaded) {
                     const c = this._zombiesLoaded[i];
@@ -1832,6 +1773,7 @@
          * @private
          */
         unloadCacheForTile(tile, key, destroy, okIfNotExists) {
+            this._generation++;
             const cacheRecord = this._cachesLoaded[key];
             //unload record only if relevant - the tile exists in the record
             if (cacheRecord) {
@@ -1891,6 +1833,7 @@
          * @private
          */
         _unloadTile(tile, destroy, deleteAtIndex = undefined) {
+            this._generation++;
             $.console.assert(tile, '[TileCache._unloadTile] tile is required');
 
             for (const key in tile._caches) {

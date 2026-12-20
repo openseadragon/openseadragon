@@ -429,7 +429,6 @@ declare namespace OpenSeadragon {
         controlsFadeDelay?: number;
         controlsFadeLength?: number;
         maxImageCacheCount?: number;
-        imageCacheAutoGrow?: boolean;
         timeout?: number;
         tileRetryMax?: number;
         tileRetryDelay?: number;
@@ -1503,7 +1502,7 @@ declare namespace OpenSeadragon {
     }
 
     class TileCache {
-        constructor(options?: { maxImageCacheCount?: number; imageCacheAutoGrow?: boolean });
+        constructor(options: { maxImageCacheCount?: number });
         cacheTile(options: {
             tile: Tile;
             image: HTMLImageElement; // TODO: check type
@@ -1515,7 +1514,6 @@ declare namespace OpenSeadragon {
         clearTilesFor(tiledImage: TiledImage): void;
         getCacheRecord(cacheKey: string): CacheRecord | undefined;
         getLoadedTilesFor(tiledImage: TiledImage | null): Tile[];
-        getMaxCacheItemCount(): number;
         numCachesLoaded(): number;
         numTilesLoaded(): number;
         safeUnloadCache(cache: CacheRecord): void;

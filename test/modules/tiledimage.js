@@ -532,6 +532,30 @@
         });
     });
 
+    QUnit.test('the coarser destination level is one the draw loop does not discard', function(assert) {
+        withPlanningViewer(assert, function(image, viewport, clock, configure, startAt) {
+            configure(10, 1);
+            image.discardLevelsBelowDownsampleRatio = 4;
+            startAt(2, new OpenSeadragon.Point(0.5, 0.5));
+            viewport.zoomTo(16);
+            const plan = image._planLoad(clock.get(), false);
+            const destination = plan.samples[0];
+            // The test pattern halves per level, so with a ratio of 4 every other level is discarded.
+            assert.deepEqual(destination.levels, [destination.level, destination.level - 2],
+                'The level below the destination that is drawn is planned, not the discarded one.');
+        });
+    });
+
+    QUnit.test('a hidden image adds no destination demand', function(assert) {
+        withPlanningViewer(assert, function(image) {
+            image.setOpacity(0);
+            image._updateLevelsForViewport();
+            const asking = {};
+            assert.equal(OpenSeadragon.tileLoadScheduler.destinationDemandFor(image._schedulerOrigin, asking, 5), 5,
+                'Only the asking image counts.');
+        });
+    });
+
     QUnit.test('a zoom animation loads the destination at the destination zoom level', function(assert) {
         withPlanningViewer(assert, function(image, viewport, clock, configure, startAt) {
             configure(0.3, 6.5);

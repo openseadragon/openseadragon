@@ -257,18 +257,13 @@
             const image = viewer.world.getItemAt(0);
             assert.equal(image.serverProtocol, 'http/1.1', 'The option reaches the tiled image.');
 
-            // Registration waits for the first frame: an image that never selects tiles has nothing to
-            // dispatch, and the scheduler would only keep it alive.
-            image._updateLevelsForViewport();
-            assert.ok(scheduler.isEnabled(), 'An opted-in image registers itself on its first frame.');
+            assert.ok(scheduler.isEnabled(), 'Adding an opted-in image to the world registers it.');
 
-            // The scheduler outlives every viewer on the page, so an image it keeps a reference to is an
-            // image - and a viewer, and a tile cache - that can never be collected.
-            image.destroy();
-            assert.ok(!scheduler.isEnabled(), 'Destroying the image unregisters it.');
+            viewer.world.removeItem(image);
+            assert.ok(!scheduler.isEnabled(), 'Removing the image unregisters it.');
 
             image._updateLevelsForViewport();
-            assert.ok(!scheduler.isEnabled(), 'A frame after destroy() does not register it again.');
+            assert.ok(!scheduler.isEnabled(), 'A frame after removal does not register it again.');
 
             done();
         });
@@ -303,10 +298,12 @@
             assert.ok(image._wishList.length > 0, 'Selecting tiles fills the wish list.');
             assert.equal(dispatched.length, 0, 'Selecting tiles does not dispatch them.');
 
-            const wanted = image._wishList.length;
+            assert.equal(image._wishListHead, 0, 'A new wish list is read from its start.');
             scheduler.pump();
             assert.ok(dispatched.length > 0, 'Pumping dispatches from the wish list.');
-            assert.ok(image._wishList.length < wanted, 'The dispatched tiles leave the wish list.');
+            assert.equal(image._wishListHead, dispatched.length, 'The dispatched tiles leave the wish list.');
+            assert.deepEqual(dispatched, image._wishList.slice(0, dispatched.length),
+                'Tiles are dispatched in rank order.');
 
             done();
         });
@@ -487,7 +484,7 @@
             assert.ok(!image.needsDraw(), 'A pending wish list alone does not request a draw.');
 
             // The frame-paced path dispatches a few tiles per frame and needs the next frame to continue.
-            image.serverProtocol = false;
+            image._schedulerRegistered = false;
             image._loadTile = function(tile) {
                 tile.loading = true;
             };
@@ -499,6 +496,97 @@
         });
 
         viewer.open({tileSource: '/test/data/testpattern.dzi'});
+    });
+
+    // ----------
+
+    QUnit.test('a quiet frame reuses the last tile selection', function(assert) {
+        const done = assert.async();
+        viewer = OpenSeadragon(OpenSeadragon.extend(true, {}, baseOptions, {
+            serverProtocol: 'http/1.1'
+        }));
+
+        viewer.addHandler('open', function() {
+            const image = viewer.world.getItemAt(0);
+            // Nothing ever arrives: the state of an image whose origin is saturated.
+            image._loadTile = function() {};
+
+            let rebuilds = 0;
+            const realUpdateLevels = image._updateLevelsForViewport;
+            image._updateLevelsForViewport = function() {
+                rebuilds++;
+                return realUpdateLevels.apply(this, arguments);
+            };
+            const frame = function(viewportChanged, blending) {
+                const before = rebuilds;
+                image._isBlending = image._wasBlending = !!blending;
+                image.update(!!viewportChanged);
+                return rebuilds > before;
+            };
+
+            image._selectionDirty = true;
+            assert.ok(frame(), 'A dirty selection is rebuilt.');
+            assert.notOk(image.getFullyLoaded(), 'Tiles are still missing.');
+            assert.ok(image._wishList.length > 0, 'Tiles are waiting to be dispatched.');
+            const wishList = image._wishList.slice();
+            assert.notOk(frame(), 'Nothing changed: the selection is reused.');
+            assert.notOk(frame(), 'Still nothing changed.');
+            assert.deepEqual(image._wishList, wishList, 'The reused wish list is untouched.');
+
+            assert.ok(frame(true), 'A viewport change rebuilds.');
+            assert.notOk(frame(), 'And is quiet again afterwards.');
+
+            image._selectionDirty = true;
+            assert.ok(frame(), 'A tile outcome (load, failure, abort) rebuilds.');
+
+            image._tileCache._generation++;
+            assert.ok(frame(), 'A cache change rebuilds.');
+
+            viewer.world.__invalidatedAt++;
+            assert.ok(frame(), 'A tile invalidation rebuilds.');
+
+            assert.ok(frame(false, true), 'Blending tiles change the coverage: every frame rebuilds.');
+            assert.ok(frame(false, true), 'Every frame.');
+
+            image.reset();
+            assert.ok(frame(), 'A reset rebuilds.');
+            assert.notOk(frame(), 'Quiet again.');
+
+            image._wishListTruncated = true;
+            image._wishListHead = image._wishList.length;
+            assert.ok(frame(), 'A cut wish list that was used up rebuilds, to pick up the tiles left out.');
+
+            const onTile = function() {};
+            viewer.addHandler('update-tile', onTile);
+            assert.ok(frame(), 'An update-tile handler sees every frame.');
+            assert.ok(frame(), 'Every frame.');
+            viewer.removeHandler('update-tile', onTile);
+            frame();
+            assert.notOk(frame(), 'Without the handler frames are quiet again.');
+
+            image._schedulerRegistered = false;
+            assert.ok(frame(), 'A frame-paced image rebuilds every frame.');
+            assert.ok(frame(), 'Every frame: it starts its downloads from there.');
+            image._schedulerRegistered = true;
+
+            done();
+        });
+
+        viewer.open({tileSource: '/test/data/testpattern.dzi'});
+    });
+
+    // ----------
+
+    QUnit.test('a selection keeps only the best candidates', function(assert) {
+        const image = Object.create(OpenSeadragon.TiledImage.prototype);
+        const tiles = [];
+        for (let i = 0; i < 50; i++) {
+            tiles.push({loadDeadline: i % 3, visibility: 1, squaredDistance: (i * 37) % 50, level: 1});
+        }
+        const sorted = tiles.slice().sort(image._sortTilesComparator);
+        const candidates = tiles.slice();
+        image._selectBestCandidates(candidates, 7);
+        assert.deepEqual(candidates, sorted.slice(0, 7), 'The kept tiles are the best ones, in rank order.');
     });
 
     // ----------
@@ -665,7 +753,7 @@
 
     // ----------
 
-    QUnit.test('a detached tiled image is not registered until it selects tiles', function(assert) {
+    QUnit.test('a detached tiled image is never registered and loads directly', function(assert) {
         const done = assert.async();
 
         viewer = OpenSeadragon(OpenSeadragon.extend(true, {}, baseOptions, {
@@ -673,17 +761,18 @@
         }));
 
         viewer.instantiateTiledImageClass({tileSource: '/test/data/testpattern.dzi'}).then(function(image) {
-            // Never added to the world, so never drawn: registering it would leave it, its viewer and its
-            // caches in the page-wide scheduler for good.
             assert.ok(image instanceof OpenSeadragon.TiledImage, 'A detached image was created.');
-            assert.equal(scheduler._images.indexOf(image), -1, 'It is not registered at construction.');
+            const dispatched = [];
+            image._loadTile = function(tile) {
+                dispatched.push(tile);
+                tile.loading = true;
+            };
 
-            // Forcing it to load, as offscreen use does, is what registers it.
             image._updateLevelsForViewport();
-            assert.notEqual(scheduler._images.indexOf(image), -1, 'Selecting tiles registers it.');
+            assert.equal(scheduler._images.indexOf(image), -1, 'Selecting tiles does not register it.');
+            assert.ok(dispatched.length > 0, 'Its tiles are loaded without the scheduler.');
 
             image.destroy();
-            assert.equal(scheduler._images.indexOf(image), -1, 'destroy() unregisters it.');
             done();
         });
     });
@@ -710,7 +799,8 @@
 
         assert.ok(scheduler._dispatchOne(image), 'A tile was dispatched.');
         assert.deepEqual(dispatched, [wanted], 'Only the existing tile was dispatched.');
-        assert.equal(image._wishList.length, 0, 'The failed tile left the wish list.');
+        assert.equal(image._wishListHead, image._wishList.length, 'The failed tile left the wish list.');
+        assert.notOk(scheduler._dispatchOne(image), 'Nothing is left to dispatch.');
     });
 
     // ----------

@@ -57,6 +57,8 @@
         "bundlesize": "node scripts/check-bundle-size.js",
         "bundlesize:visualize": "source-map-explorer build/openseadragon/openseadragon.min.js --no-border-checks",
         "audit-dts": "node scripts/audit-dts.js",
+        "bench": "node test/bench/run.js",
+        "bench:server": "node test/bench/server.js",
         "package": "grunt package"
     },
     "bundlesize": [

@@ -34,8 +34,7 @@
 
 (function( $ ){
 
-// A zoom or rotation target that changed again within this many ms of the previous change, and recently, is
-// considered unsettled; see Viewport#_isRetargeting().
+// See Viewport#_isRetargeting().
 const RETARGET_QUIET_MS = 200;
 
 
@@ -154,7 +153,7 @@ $.Viewport = function( options ) {
 
     this._sizeChanged = false;
 
-    // See _isRetargeting(): when the zoom or rotation target last changed, and how long before that it had changed.
+    // See _isRetargeting().
     this._seenRetarget = -Infinity;
     this._retargetGap = Infinity;
 
@@ -454,10 +453,8 @@ $.Viewport.prototype = {
     },
 
     /**
-     * Predicts the viewport at a future time, assuming the animation targets do not change meanwhile.
-     * Mirrors {@link OpenSeadragon.Viewport#getBoundsWithMargins}(true) as it will be at that time: the
-     * springs are evaluated in closed form, and a zoom about a zoom point keeps that point fixed on screen,
-     * as {@link OpenSeadragon.Viewport#update} does frame by frame. A rotation pivot is not modelled.
+     * {@link OpenSeadragon.Viewport#getBoundsWithMargins}(true) as it will be at the given time, if the
+     * targets do not change meanwhile. A rotation pivot is not modelled.
      * @function
      * @private
      * @param {Number} time timestamp in milliseconds, see {@link OpenSeadragon.now}
@@ -472,8 +469,7 @@ $.Viewport.prototype = {
         let cx = this.centerSpringX.valueAt(time);
         let cy = this.centerSpringY.valueAt(time);
         if (this.zoomPoint) {
-            // Keep the zoom point at the same screen position: (zp - c) * zoom is invariant. The centre spring
-            // only carries the part of the motion that is not caused by the zoom.
+            // (zoomPoint - center) * zoom is invariant, as in update().
             const zp = this.zoomPoint;
             const ratio = zoomNow / zoom;
             cx = zp.x - (zp.x - this.centerSpringX.current.value) * ratio + (cx - this.centerSpringX.current.value);
@@ -515,10 +511,8 @@ $.Viewport.prototype = {
     },
 
     /**
-     * Whether the zoom or rotation target is still being changed in quick succession - a burst of wheel
-     * zooms, a series of clicks - so that where the animation is heading is not settled yet. Panning does not
-     * count: a drag retargets the centre on every pointer move, but the destination stays at the same zoom and
-     * close by, so its tiles stay worth loading at full resolution.
+     * Whether the zoom or rotation target keeps changing in quick succession (wheel zoom burst, repeated
+     * clicks). Panning does not count.
      * @function
      * @private
      * @param {Number} now
@@ -529,9 +523,7 @@ $.Viewport.prototype = {
     },
 
     /**
-     * When the zoom or rotation was last given a new target. Springs record that moment as their start time.
-     * The centre springs are left out on purpose, see _isRetargeting(): a zoom about a point retargets the
-     * zoom spring, and a pure pan should not mark the destination as unsettled.
+     * When the zoom or rotation was last given a new target.
      * @function
      * @private
      * @returns {Number}
@@ -1268,7 +1260,6 @@ $.Viewport.prototype = {
         this._oldZoom    = this.zoomSpring.current.value;
         this._oldDegrees = this.degreesSpring.current.value;
 
-        // How quickly the targets change, see _isRetargeting().
         const retarget = this._lastRetargetTime();
         if (retarget !== this._seenRetarget) {
             this._retargetGap = retarget - this._seenRetarget;

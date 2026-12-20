@@ -325,32 +325,21 @@
   *
   * @property {Number} [maxTilesPerFrame=1]
   *     Deprecated, and only used when {@link OpenSeadragon.Options.serverProtocol} is `false`.
-  *     The maximum number of tiles whose download is started per frame, initially boosted at load time:
-  *     right after a viewport change the value is temporarily boosted to ten times this number and then
-  *     decays back down over the following frames.
-  *     Note that the actual frame rate is given by the client's browser and machine, so this value alone bounds
-  *     throughput at `maxTilesPerFrame * fps` tiles per second per tiled image - a rate that has nothing to
-  *     do with what the network can deliver.
+  *     The maximum number of tiles whose download is started per frame, per tiled image, during steady-state
+  *     loading. After tiled image load and initial movement after a settled state, this allowance is temporarily
+  *     boosted to ten times the configured value and then decays back over the following frames.
+  *     The actual rate also depends on the browser, machine, and image-loader concurrency limit.
   *
   * @property {Boolean|String} [serverProtocol='auto']
   *     What the tile server speaks: `'http/1.1'`, `'h2'` or `'h3'` (`'http/2'` and `'http/3'` are accepted
-  *     too), or `'auto'` (same as `true`) to detect it. Tile downloads are paced by a page-wide scheduler that
-  *     keeps as many requests in flight as the origin can usefully carry, and starts the next one whenever
-  *     one completes - so download speed does not depend on how fast the client can draw. Set to `false` to
-  *     instead start at most {@link OpenSeadragon.Options.maxTilesPerFrame} downloads per rendered frame.
-  *     An HTTP/1.1 origin is limited to about six connections by the browser itself, so more than that only
-  *     queues inside the browser where OpenSeadragon can no longer reprioritize; HTTP/2 and HTTP/3
-  *     multiplex and take considerably more.
-  *     With `'auto'` the protocol is taken, in order, from: an `http://` origin, which is always HTTP/1.1
-  *     because browsers speak HTTP/2 and HTTP/3 only over TLS; the Performance API, which reports it for
-  *     same-origin responses and for cross-origin responses carrying a `Timing-Allow-Origin` header; and
-  *     otherwise, for an `https://` origin that could not be detected, a moderate guess of 16 requests.
-  *     State the protocol outright to skip the guess.
-  *     The budget is counted per origin, so several viewers sharing a tile server share one budget. An
-  *     image's origin is taken from its first tile URL, so a custom `getTileUrl` that spreads tiles across
-  *     several hosts (domain sharding) has all of them counted against the first host's budget; with HTTP/2
-  *     or HTTP/3 sharding brings nothing, otherwise state `serverProtocol` for the combined capacity.
-  *     See also {@link OpenSeadragon.Options.tileLoadBudget}.
+  *     too), or `'auto'` (same as `true`) to detect it. A page-wide scheduler keeps as many tile requests in
+  *     flight per origin as the protocol can carry and starts the next one whenever one completes, so download
+  *     speed does not depend on frame rate. Set to `false` to start at most
+  *     {@link OpenSeadragon.Options.maxTilesPerFrame} downloads per frame instead.
+  *     `'auto'` detects HTTP/1.1 from an `http://` origin, otherwise uses the Performance API (same-origin, or
+  *     cross-origin with `Timing-Allow-Origin`), and falls back to 16 requests for an undetected `https://`
+  *     origin. The budget is shared by all viewers on an origin; an image's origin is taken from its first
+  *     tile URL. See also {@link OpenSeadragon.Options.tileLoadBudget}.
   *
   * @property {String} [tileLoadBudget='fixed']
   *     How the number of tile requests in flight per origin is chosen, when
@@ -405,11 +394,8 @@
   *     which occur when the image is dragged, zoomed or rotated.
   *
   * @property {Boolean} [loadDestinationTilesOnAnimation=true]
-  *    If true, tiles at the destination of an animation are loaded first: tiles that only lie along the
-  *    animation path are still eligible, but rank below every tile at the destination, so they are only
-  *    requested when there is spare capacity. Since a tile on the path is usually irrelevant by the time
-  *    the user arrives, this keeps the download pipeline pointed at where the user is going.
-  *    If false, the current view and the destination are treated alike.
+  *    If true, tiles at the destination of an animation are loaded first; tiles along the path are loaded
+  *    only with spare capacity. If false, the current view and the destination are treated alike.
   * @property {Boolean} [cooperativeGestures=false]
   *     When true, prevents the viewer from trapping scroll/gesture on an embedded page
   *     (modelled on the cooperative gesture handling in Google Maps / Leaflet / MapTiler).
@@ -589,13 +575,6 @@
   *
   * @property {Number} [maxImageCacheCount=200]
   *     The max number of images we should keep in memory (per drawer).
-  *     With imageCacheAutoGrow, the cache may hold up to four times as many while the view needs them.
-  *
-  * @property {Boolean} [imageCacheAutoGrow=true]
-  *     Grow the image cache past maxImageCacheCount, up to four times that, when the view needs more tiles
-  *     than it holds - that is, when tiles are evicted while still visible, only to be downloaded again.
-  *     Set to false to keep maxImageCacheCount a hard limit, e.g. where memory is tight; a console warning
-  *     then reports when the limit is too small for the view.
   *
   * @property {Number} [timeout=30000]
   *     The max number of milliseconds that an image job may take to complete.
@@ -1565,7 +1544,6 @@ function OpenSeadragon( options ){
             //PERFORMANCE SETTINGS
             imageLoaderLimit:       0,
             maxImageCacheCount:     200,
-            imageCacheAutoGrow:     true,
             timeout:                30000,
             tileRetryMax:           0,
             tileRetryDelay:         2500,
