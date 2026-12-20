@@ -1428,4 +1428,64 @@
       viewer.open(DZI_PATH);
     });
 
+    QUnit.test('setMinZoomLevel', function(assert) {
+      const done = assert.async();
+      const openHandler = function(event) {
+          viewer.removeHandler('open', openHandler);
+          const viewport = viewer.viewport;
+          const defaultMinZoom = viewport.getMinZoom();
+
+          viewport.zoomTo(2, null, true);
+          assert.equal(viewport.setMinZoomLevel(1.5), viewport, "Returns the viewport.");
+          assert.equal(viewport.getMinZoom(), 1.5, "Min zoom is updated.");
+          assert.equal(viewport.getZoom(), 2, "Zoom above the new min zoom is kept.");
+
+          viewport.setMinZoomLevel(3, false);
+          assert.equal(viewport.getZoom(), 2, "Zoom is kept when constraints aren't applied.");
+
+          viewport.setMinZoomLevel(3, true, true);
+          assert.equal(viewport.getZoom(true), 3, "Zoom is raised to the new min zoom.");
+
+          viewport.setMinZoomLevel(undefined);
+          assert.equal(viewport.getMinZoom(), 3, "An invalid level is ignored.");
+
+          viewport.setMinZoomLevel(null);
+          assert.equal(viewport.getMinZoom(), defaultMinZoom, "null restores the default min zoom.");
+
+          done();
+      };
+      viewer.addHandler('open', openHandler);
+      viewer.open(DZI_PATH);
+    });
+
+    QUnit.test('setMaxZoomLevel', function(assert) {
+      const done = assert.async();
+      const openHandler = function(event) {
+          viewer.removeHandler('open', openHandler);
+          const viewport = viewer.viewport;
+          const defaultMaxZoom = viewport.getMaxZoom();
+
+          viewport.zoomTo(4, null, true);
+          assert.equal(viewport.setMaxZoomLevel(5), viewport, "Returns the viewport.");
+          assert.equal(viewport.getMaxZoom(), 5, "Max zoom is updated.");
+          assert.equal(viewport.getZoom(), 4, "Zoom below the new max zoom is kept.");
+
+          viewport.setMaxZoomLevel(3, false);
+          assert.equal(viewport.getZoom(), 4, "Zoom is kept when constraints aren't applied.");
+
+          viewport.setMaxZoomLevel(3, true, true);
+          assert.equal(viewport.getZoom(true), 3, "Zoom is lowered to the new max zoom.");
+
+          viewport.setMaxZoomLevel(undefined);
+          assert.equal(viewport.getMaxZoom(), 3, "An invalid level is ignored.");
+
+          viewport.setMaxZoomLevel(null);
+          assert.equal(viewport.getMaxZoom(), defaultMaxZoom, "null restores the default max zoom.");
+
+          done();
+      };
+      viewer.addHandler('open', openHandler);
+      viewer.open(DZI_PATH);
+    });
+
 })();

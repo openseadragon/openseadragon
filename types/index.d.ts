@@ -2006,11 +2006,21 @@ declare namespace OpenSeadragon {
             right?: number;
             bottom?: number;
         }): void;
+        setMaxZoomLevel(
+            level: number | null,
+            applyConstraints?: boolean,
+            immediately?: boolean,
+        ): Viewport;
         setMaxZoomPixelRatio(
             ratio: number,
             applyConstraints?: boolean,
             immediately?: boolean,
         ): void;
+        setMinZoomLevel(
+            level: number | null,
+            applyConstraints?: boolean,
+            immediately?: boolean,
+        ): Viewport;
         setRotation(degrees: number, immediately?: boolean): Viewport;
         setRotationWithPivot(
             degrees: number,
