@@ -175,7 +175,9 @@ module.exports = function(grunt) {
             normal: {
                 options: {
                     urls: [ "http://localhost:8000/test/test.html" + moduleFilter ],
-                    timeout: 10000,
+                    // Inactivity watchdog for the whole page: above QUnit's own testTimeout (10 s), so a
+                    // hung test fails on its own instead of aborting the run.
+                    timeout: 30000,
                     puppeteer: {
                         headless: 'new'
                     }

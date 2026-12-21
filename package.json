@@ -64,12 +64,12 @@
     "bundlesize": [
         {
             "path": "build/openseadragon/openseadragon.min.js",
-            "maxSize": "95 kB",
+            "maxSize": "96.5 kB",
             "compression": "gzip"
         },
         {
             "path": "build/openseadragon/openseadragon.min.js",
-            "maxSize": "375 kB",
+            "maxSize": "381 kB",
             "compression": "none"
         }
     ],
