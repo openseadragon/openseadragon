@@ -50,19 +50,21 @@ const FALLBACK_ORIGIN = '*';
 // Resource entries without a protocol (no Timing-Allow-Origin) before detection gives up on an origin.
 const MAX_PROTOCOL_PROBES = 10;
 
-// tileLoadBudget: 'adaptive' controller, see noteFinish() and _adjustBudget().
-const ADAPTIVE = {
-    MIN_BUDGET: 2,
-    CEILING_UNKNOWN: 24,
-    STEP: 0.25,
-    QUEUE_TOLERANCE: 0.15,
-    MIN_ROUND: 6,
-    MIN_BAND_SAMPLES: 2,
-    GROW_BAND_SAMPLES: 4,
-    GROW_ROUNDS: 2,
-    STALE_ROUNDS: 6,
-    HOLD_ROUNDS: 4
-};
+// tileLoadBudget: 'adaptive' controller, see noteFinish() and _adjustBudget(). Plain consts, not an object,
+// so the minifier inlines them.
+const ADAPTIVE_MIN_BUDGET = 2;
+const ADAPTIVE_CEILING_UNKNOWN = 24;
+const ADAPTIVE_STEP = 0.25;
+const ADAPTIVE_QUEUE_TOLERANCE = 0.15;
+const ADAPTIVE_MIN_ROUND = 6;
+const ADAPTIVE_MIN_BAND_SAMPLES = 2;
+const ADAPTIVE_GROW_BAND_SAMPLES = 4;
+const ADAPTIVE_GROW_ROUNDS = 2;
+const ADAPTIVE_STALE_ROUNDS = 6;
+const ADAPTIVE_HOLD_ROUNDS = 4;
+
+const NO_DETECTION_WARNING = ', tile loading concurrency will use the https:// guess. ' +
+    'Set the serverProtocol option explicitly.';
 
 const DEFAULT_LATENCY_MS = 150;
 const LATENCY_SMOOTHING = 0.2;
@@ -228,12 +230,12 @@ $.TileLoadScheduler.prototype = {
             record.highSum += waitMs;
             record.highCount++;
         }
-        const roundLength = Math.max(budget, ADAPTIVE.MIN_ROUND);
+        const roundLength = Math.max(budget, ADAPTIVE_MIN_ROUND);
         record.roundCount++;
         const samples = Math.min(record.lowCount, record.highCount);
-        if (record.roundCount >= roundLength && samples >= ADAPTIVE.MIN_BAND_SAMPLES) {
+        if (record.roundCount >= roundLength && samples >= ADAPTIVE_MIN_BAND_SAMPLES) {
             this._adjustBudget(origin, record, samples);
-        } else if (record.roundCount >= ADAPTIVE.STALE_ROUNDS * roundLength) {
+        } else if (record.roundCount >= ADAPTIVE_STALE_ROUNDS * roundLength) {
             this._resetRound(record);
         }
     },
@@ -266,6 +268,12 @@ $.TileLoadScheduler.prototype = {
     },
 
     // private
+    _resetBudget: function(record) {
+        record.budget = record.hold = record.flatRounds = 0;
+        this._resetRound(record);
+    },
+
+    // private
     _resetRound: function(record) {
         record.lowSum = record.highSum = 0;
         record.lowCount = record.highCount = 0;
@@ -279,17 +287,17 @@ $.TileLoadScheduler.prototype = {
         const budget = this.budgetFor(origin);
         const low = record.lowSum / record.lowCount;
         const high = record.highSum / record.highCount;
-        const tolerance = 1 + ADAPTIVE.QUEUE_TOLERANCE * Math.sqrt(ADAPTIVE.GROW_BAND_SAMPLES / samples);
+        const tolerance = 1 + ADAPTIVE_QUEUE_TOLERANCE * Math.sqrt(ADAPTIVE_GROW_BAND_SAMPLES / samples);
 
         if (high > low * tolerance) {
             // Requests dispatched into a fuller pipeline waited longer: they are queueing.
             this._resetRound(record);
-            record.budget = Math.max(ADAPTIVE.MIN_BUDGET, Math.round(budget * (1 - ADAPTIVE.STEP)));
-            record.hold = ADAPTIVE.HOLD_ROUNDS;
+            record.budget = Math.max(ADAPTIVE_MIN_BUDGET, Math.round(budget * (1 - ADAPTIVE_STEP)));
+            record.hold = ADAPTIVE_HOLD_ROUNDS;
             record.flatRounds = 0;
             return;
         }
-        if (samples < ADAPTIVE.GROW_BAND_SAMPLES) {
+        if (samples < ADAPTIVE_GROW_BAND_SAMPLES) {
             return;
         }
 
@@ -298,8 +306,8 @@ $.TileLoadScheduler.prototype = {
         if (record.hold > 0) {
             record.hold--;
         }
-        if (++record.flatRounds >= ADAPTIVE.GROW_ROUNDS && saturated && budget < ceiling && record.hold === 0) {
-            record.budget = Math.min(ceiling, budget + Math.max(1, Math.round(budget * ADAPTIVE.STEP)));
+        if (++record.flatRounds >= ADAPTIVE_GROW_ROUNDS && saturated && budget < ceiling && record.hold === 0) {
+            record.budget = Math.min(ceiling, budget + Math.max(1, Math.round(budget * ADAPTIVE_STEP)));
             record.flatRounds = 0;
         }
     },
@@ -316,10 +324,7 @@ $.TileLoadScheduler.prototype = {
             const record = this._recordFor(origin);
             record.protocol = normalized;
             record.limit = 0;
-            record.budget = 0;
-            this._resetRound(record);
-            record.hold = 0;
-            record.flatRounds = 0;
+            this._resetBudget(record);
             if (this._observing && !this._needsDetection()) {
                 this._stopObserving();
             }
@@ -345,10 +350,7 @@ $.TileLoadScheduler.prototype = {
         const adaptive = images.length > 0 && images.every(image => image.tileLoadBudget === 'adaptive');
         if (adaptive !== record.adaptive) {
             record.adaptive = adaptive;
-            record.budget = 0;
-            this._resetRound(record);
-            record.hold = 0;
-            record.flatRounds = 0;
+            this._resetBudget(record);
         }
 
         let limit = Infinity;
@@ -357,7 +359,7 @@ $.TileLoadScheduler.prototype = {
             // The most conservative image wins; adaptive mode may grow past a guessed protocol's limit.
             const protocol = this._protocolFor(image, origin, record);
             const known = protocol ? BASE_LIMITS[protocol] : UNKNOWN_HTTPS_LIMIT;
-            limit = Math.min(limit, protocol || !record.adaptive ? known : ADAPTIVE.CEILING_UNKNOWN);
+            limit = Math.min(limit, protocol || !record.adaptive ? known : ADAPTIVE_CEILING_UNKNOWN);
             start = Math.min(start, known);
             const jobLimit = image._imageLoader && image._imageLoader.jobLimit;
             if (jobLimit) {
@@ -471,17 +473,23 @@ $.TileLoadScheduler.prototype = {
     _dispatchOne: function(image) {
         const wishList = image._wishList;
         // The list is read from image._wishListHead on: it can outlive a frame, so it is not shifted (O(n)).
-        if (!wishList || (image._wishListHead || 0) >= wishList.length) {
+        if (!wishList) {
+            return false;
+        }
+        // Skip what is no longer wanted; consumed entries never become wanted again in this list.
+        let head = image._wishListHead || 0;
+        while (head < wishList.length && !isWanted(wishList[head])) {
+            head++;
+        }
+        image._wishListHead = head;
+        const tile = wishList[head];
+        if (!tile) {
             return false;
         }
 
         if (image._schedulerOrigin === null) {
             // Learn the origin before checking its budget, not after dispatching against the shared one.
-            const head = this._firstWanted(wishList, image._wishListHead || 0);
-            if (!head) {
-                return false;
-            }
-            this.assignOrigin(image, head.getUrl());
+            this.assignOrigin(image, tile.getUrl());
         }
 
         const record = this._recordFor(image._schedulerOrigin);
@@ -490,27 +498,9 @@ $.TileLoadScheduler.prototype = {
             return false;
         }
 
-        let head = image._wishListHead || 0;
-        while (head < wishList.length) {
-            const tile = wishList[head++];
-            if (isWanted(tile)) {
-                image._wishListHead = head;
-                image._loadTile(tile, image._wishListTime);
-                return true;
-            }
-        }
-        image._wishListHead = head;
-        return false;
-    },
-
-    // private
-    _firstWanted: function(wishList, start) {
-        for (let i = start || 0; i < wishList.length; i++) {
-            if (isWanted(wishList[i])) {
-                return wishList[i];
-            }
-        }
-        return null;
+        image._wishListHead = head + 1;
+        image._loadTile(tile, image._wishListTime);
+        return true;
     },
 
     // private
@@ -537,25 +527,9 @@ $.TileLoadScheduler.prototype = {
         origin = origin || FALLBACK_ORIGIN;
         let record = this._origins.get(origin);
         if (!record) {
-            record = {
-                inFlight: 0,
-                protocol: null,
-                probes: 0,
-                // cached limitFor() results; limit 0 means stale
-                limit: 0,
-                start: 0,
-                adaptive: false,
-                budget: 0,
-                lowSum: 0,
-                lowCount: 0,
-                highSum: 0,
-                highCount: 0,
-                roundCount: 0,
-                saturated: false,
-                hold: 0,
-                flatRounds: 0,
-                latency: 0
-            };
+            // limit and start cache limitFor(); limit 0 means stale
+            record = {inFlight: 0, protocol: null, probes: 0, limit: 0, start: 0, adaptive: false, latency: 0};
+            this._resetBudget(record);
             this._origins.set(origin, record);
         }
         return record;
@@ -599,8 +573,7 @@ $.TileLoadScheduler.prototype = {
             return;
         }
         if (typeof PerformanceObserver === 'undefined') {
-            $.console.warn('PerformanceObserver not available, tile loading concurrency will use the ' +
-                'https:// guess. Set the serverProtocol option explicitly.');
+            $.console.warn('PerformanceObserver not available' + NO_DETECTION_WARNING);
             return;
         }
 
@@ -628,8 +601,7 @@ $.TileLoadScheduler.prototype = {
             this._observer = observer;
             this._observing = true;
         } catch (e) {
-            $.console.warn('Could not observe resource timing, tile loading concurrency will use the ' +
-                'https:// guess. Set the serverProtocol option explicitly.', e);
+            $.console.warn('Could not observe resource timing' + NO_DETECTION_WARNING, e);
         }
     },
 

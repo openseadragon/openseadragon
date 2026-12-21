@@ -5,7 +5,7 @@
     'use strict';
 
     // Query parameters that are not scenario overrides.
-    const RESERVED = ['scenario', 'build', 'origin', 'run', 'timeout', 'idle'];
+    const RESERVED = ['scenario', 'build', 'origin', 'run', 'timeout', 'idle', 'timeline'];
     const HARD_TIMEOUT_MS = 180000;
 
     const statusEl = document.getElementById('status');
@@ -121,7 +121,10 @@
             tilesAtFinish: 0,
             frameIntervals: [],
             lastFrameAt: 0,
-            peakInFlight: 0
+            peakInFlight: 0,
+            // Longest stretch without a tile loading or failing, while something was still loading.
+            maxGapMs: 0,
+            maxGapAt: 0
         };
 
         const viewerOptions = Object.assign({
@@ -137,13 +140,21 @@
         const viewer = OpenSeadragon(Object.assign({}, viewerOptions, { tileSources: layoutItems(s, urls) }));
         window.__benchViewer = viewer;
 
+        const noteProgress = () => {
+            const now = performance.now();
+            if (now - m.lastProgress > m.maxGapMs) {
+                m.maxGapMs = now - m.lastProgress;
+                m.maxGapAt = m.lastProgress - t0;
+            }
+            m.lastProgress = now;
+        };
         viewer.addHandler('tile-loaded', () => {
             m.tilesLoaded++;
-            m.lastProgress = performance.now();
+            noteProgress();
         });
         viewer.addHandler('tile-load-failed', event => {
             m.tilesFailed++;
-            m.lastProgress = performance.now();
+            noteProgress();
             const reason = String(event.message || 'unknown').slice(0, 80);
             m.failReasons[reason] = (m.failReasons[reason] || 0) + 1;
         });
@@ -198,6 +209,43 @@
             requestAnimationFrame(sampleFrame);
         };
         requestAnimationFrame(sampleFrame);
+
+        // Opt-in (?timeline=1): loader and scheduler state every 100 ms, to tell a dispatch stall (slots free,
+        // wanted tiles, nothing started) from a slow network (slots full).
+        const timeline = [];
+        let timelineTimer = null;
+        let jobsAdded = 0;
+        if (q.get('timeline')) {
+            const loader = viewer.imageLoader;
+            const originalAddJob = loader.addJob;
+            loader.addJob = function () {
+                jobsAdded++;
+                return originalAddJob.apply(this, arguments);
+            };
+            timelineTimer = setInterval(() => {
+                const items = [];
+                for (let i = 0; i < world.getItemCount(); i++) {
+                    const item = world.getItemAt(i);
+                    if (!item.getFullyLoaded()) {
+                        items.push([i, item._wishList ? item._wishList.length : -1, item._wishListHead || 0,
+                            item._wishListTruncated ? 1 : 0, item._loadPlan ? 1 : 0, item._schedulerRegistered ? 1 : 0]);
+                    }
+                }
+                timeline.push({
+                    t: Math.round(performance.now() - t0),
+                    loaded: m.tilesLoaded,
+                    added: jobsAdded,
+                    inFlight: scheduler && scheduler.inFlightFor ? scheduler.inFlightFor(schedulerOrigin) : null,
+                    budget: scheduler && scheduler.budgetFor ? scheduler.budgetFor(schedulerOrigin) : null,
+                    jip: loader.jobsInProgress,
+                    queue: loader.jobQueue.length,
+                    failed: loader.failedTiles.length,
+                    retry: loader._retryTimers ? loader._retryTimers.length : null,
+                    // [index, wish list length, head, truncated, load plan, registered] of items not fully loaded
+                    items: items
+                });
+            }, 100);
+        }
 
         const fullyLoaded = () => {
             const count = world.getItemCount();
@@ -279,6 +327,9 @@
             actions.jump = await phase('jump', started, false);
         }
 
+        if (timelineTimer) {
+            clearInterval(timelineTimer);
+        }
         // Let aborted requests reach the server's books before reading them.
         await sleep(300);
         observer.disconnect();
@@ -311,6 +362,9 @@
             jumpMs: actions.jump ? actions.jump.ms : null,
             frameMs: stats(m.frameIntervals),
             settledMs: m.lastProgress - t0,
+            maxGapMs: m.maxGapMs,
+            maxGapAt: m.maxGapAt,
+            timeline: timelineTimer ? timeline : undefined,
             tilesLoaded: m.tilesLoaded,
             tilesFailed: m.tilesFailed,
             failReasons: m.failReasons,

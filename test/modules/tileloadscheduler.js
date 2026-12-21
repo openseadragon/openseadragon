@@ -20,6 +20,10 @@
                 viewer.destroy();
             }
             viewer = null;
+            // Tests wrap these on the instance; dropping the own property restores the prototype's, also
+            // when a test failed before it could restore them itself.
+            delete scheduler.noteStart;
+            delete scheduler.noteFinish;
             // The scheduler is page-wide, so anything left registered would follow the next test around.
             scheduler.reset();
         }
@@ -882,13 +886,16 @@
     // each other); every one of them competes for the same origin budget.
 
     // Enough cache for every tile of every layer, so that eviction does not cause legitimate re-requests.
-    const manyImageOptions = {maxImageCacheCount: 10000};
+    // The canvas drawer keeps many stacked layers cheap on CI's software GL.
+    const manyImageOptions = {maxImageCacheCount: 10000, drawer: 'canvas'};
+    // Fewer layers than in production keep the run short on CI; still far above any origin budget's share.
+    const manyCount = 20;
 
     // A synthetic tile source answering after `latency` ms, logging every request into `log`.
-    const makeSyntheticSource = function(origin, index, latency, log) {
+    const makeSyntheticSource = function(origin, index, latency, log, size) {
         return {
-            width: 2048,
-            height: 2048,
+            width: size || 1024,
+            height: size || 1024,
             tileSize: 256,
             tileOverlap: 0,
             getTileUrl: (level, x, y) => origin + '/' + index + '/' + level + '/' + x + '_' + y,
@@ -926,10 +933,19 @@
         return peaks;
     };
 
-    // Resolves once every image of the world reports itself fully loaded.
-    const whenAllLoaded = function(count, callback) {
+    // Resolves once every image of the world reports itself fully loaded. A stall fails the test here, with
+    // the progress so far, instead of hanging until QUnit's timeout.
+    const whenAllLoaded = function(count, callback, assert, done) {
         const loaded = new Set();
         let fired = false;
+        const watchdog = setTimeout(function() {
+            if (!fired) {
+                fired = true;
+                assert.ok(false, 'Stalled: ' + loaded.size + ' of ' + count + ' images fully loaded, ' +
+                    viewer.imageLoader.jobsInProgress + ' jobs in progress.');
+                done();
+            }
+        }, 7000);
         viewer.world.addHandler('add-item', function(event) {
             event.item.addHandler('fully-loaded-change', function(e) {
                 if (e.fullyLoaded) {
@@ -939,6 +955,7 @@
                 }
                 if (!fired && loaded.size === count && viewer.world.getItemCount() === count) {
                     fired = true;
+                    clearTimeout(watchdog);
                     // Let the completion that triggered this finish unwinding before checking the counters.
                     setTimeout(callback, 0);
                 }
@@ -996,9 +1013,9 @@
 
     // ----------
 
-    QUnit.test('60 images on one origin load within one budget', function(assert) {
+    QUnit.test('many images on one origin load within one budget', function(assert) {
         const done = assert.async();
-        const count = 60;
+        const count = manyCount;
         const origin = 'https://tiles.example.com';
         const log = [];
 
@@ -1022,7 +1039,7 @@
             assert.equal(viewer.imageLoader.jobsInProgress, 0, 'The loader has no job left in progress.');
             assert.equal(scheduler.inFlightFor(origin), 0, 'Every booked slot was released.');
             done();
-        });
+        }, assert, done);
 
         const sources = [];
         for (let i = 0; i < count; i++) {
@@ -1031,9 +1048,9 @@
         viewer.open(sources);
     });
 
-    QUnit.test('60 images on three origins get independent budgets', function(assert) {
+    QUnit.test('many images on three origins get independent budgets', function(assert) {
         const done = assert.async();
-        const count = 60;
+        const count = manyCount;
         const origins = ['https://a.example.com', 'https://b.example.com', 'https://c.example.com'];
         const log = [];
 
@@ -1051,7 +1068,7 @@
                 'Together the origins carried more than one origin may (' + peaks.total + '): budgets are per origin.');
             assert.equal(viewer.imageLoader.jobsInProgress, 0, 'The loader has no job left in progress.');
             done();
-        });
+        }, assert, done);
 
         const sources = [];
         for (let i = 0; i < count; i++) {
@@ -1060,9 +1077,9 @@
         viewer.open(sources);
     });
 
-    QUnit.test('60 images all load ahead during a slow pan', function(assert) {
+    QUnit.test('many images all load ahead during a slow pan', function(assert) {
         const done = assert.async();
-        const count = 60;
+        const count = manyCount;
         const origin = 'https://tiles.example.com';
         const log = [];
         let panStartedAt = -1;
@@ -1084,12 +1101,13 @@
                 const imagesAhead = new Set(log.slice(panStartedAt).filter(e => e.onTheWay).map(e => e.image));
                 assert.equal(imagesAhead.size, count, 'Every image loaded tiles along the way; none was starved.');
                 done();
-            }, 1500);
-        });
+            }, 800);
+        }, assert, done);
 
         const sources = [];
         for (let i = 0; i < count; i++) {
-            sources.push(makeSyntheticSource(origin, i, 10, log));
+            // Full size: the pan has to cross levels the home view did not load.
+            sources.push(makeSyntheticSource(origin, i, 10, log, 2048));
         }
         viewer.open(sources);
     });

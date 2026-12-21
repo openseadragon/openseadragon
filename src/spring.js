@@ -266,4 +266,19 @@ function transform( stiffness, x ) {
         ( 1.0 - Math.exp( -stiffness ) );
 }
 
+/**
+ * @private
+ * @param {OpenSeadragon.Spring[]} springs
+ * @returns {Number} time at which the last of the moving springs arrives, 0 if none is moving
+ */
+$.Spring.animationEndTime = function(springs) {
+    let end = 0;
+    for (let i = 0; i < springs.length; i++) {
+        if (!springs[i].isAtTargetValue()) {
+            end = Math.max(end, springs[i].target.time);
+        }
+    }
+    return end;
+};
+
 }( OpenSeadragon ));

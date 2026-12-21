@@ -500,14 +500,7 @@ $.Viewport.prototype = {
      * @returns {Number} time at which the running animation ends, or 0 when the viewport is at rest
      */
     _animationEndTime: function() {
-        let end = 0;
-        const springs = [this.zoomSpring, this.centerSpringX, this.centerSpringY, this.degreesSpring];
-        for (let i = 0; i < springs.length; i++) {
-            if (!springs[i].isAtTargetValue()) {
-                end = Math.max(end, springs[i].target.time);
-            }
-        }
-        return end;
+        return $.Spring.animationEndTime([this.zoomSpring, this.centerSpringX, this.centerSpringY, this.degreesSpring]);
     },
 
     /**

@@ -1658,10 +1658,6 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
 
         let coverageSucceeded = false;
 
-        const targetZeroRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-            this.source.getPixelRatio(Math.max(this.savedCutOffLevel, 0)), false
-        ).x * this._scaleSpring.current.value;
-        const optimalRatio = this.immediateRender ? 1 : targetZeroRatio;
         let maxPxRatio = this.source.getPixelRatio(maxLevel).x;
 
         // Find the level whose render pixel ratio is closest to 1
@@ -1684,21 +1680,11 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
                 continue;
             }
 
-            const targetRenderPixelRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-                this.source.getPixelRatio(level),
-                false
-            ).x * this._scaleSpring.current.value;
-
-            const levelOpacity = this._getLevelOpacity(currentRenderPixelRatio);
-            const levelVisibility = optimalRatio / Math.abs(
-                optimalRatio - targetRenderPixelRatio
-            );
-
             // Update the level and keep track of 'best' tiles to load
             const result = this._updateLevel(
                 level,
-                levelOpacity,
-                levelVisibility,
+                this._getLevelOpacity(currentRenderPixelRatio),
+                this._levelVisibility(level),
                 drawArea,
                 drawArea,
                 currentTime,
@@ -1728,32 +1714,17 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         if (!coverageSucceeded) {
             // Force the cutoff level to be drawn - which happens if coverage test fails and we did not covered cutfOffLevel yet
             const level = this.savedCutOffLevel;
-            const targetRenderPixelRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-                this.source.getPixelRatio(level),
-                false
-            ).x * this._scaleSpring.current.value;
-
-            const targetZeroRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-                this.source.getPixelRatio(Math.max(this.savedCutOffLevel, 0)), false
-            ).x * this._scaleSpring.current.value;
-
             const currentRenderPixelRatio =
                 this.viewport.deltaPixelsFromPointsNoRotate(
                     this.source.getPixelRatio(level),
                     true
                 ).x * this._scaleSpring.current.value;
 
-            const optimalRatio = this.immediateRender ? 1 : targetZeroRatio;
-            const levelOpacity = this._getLevelOpacity(currentRenderPixelRatio);
-            const levelVisibility = optimalRatio / Math.abs(
-                optimalRatio - targetRenderPixelRatio
-            );
-
             // Update the level and keep track of 'best' tiles to load
             const result = this._updateLevel(
                 level,
-                levelOpacity,
-                levelVisibility,
+                this._getLevelOpacity(currentRenderPixelRatio),
+                this._levelVisibility(level),
                 drawArea,
                 drawArea,
                 currentTime,
@@ -1778,21 +1749,25 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         const plan = this._loadPlan;
         if (plan) {
             const destination = plan.samples[0];
-            for (const level of destination.levels) {
-                bestLoadTileCandidates = this._visitLoadSample(level, destination, currentTime, bestLoadTileCandidates);
-            }
-            if (plan.lookAhead) {
-                this._planPath(plan, currentTime, this._destinationCount);
-                for (const tile of bestLoadTileCandidates) {
-                    if (tile.inLoadArea) {
-                        tile.loadDeadline = destination.deadline;
+            // The path samples are appended by _planPath(), once the destination has been counted.
+            for (let i = 0; ; i++) {
+                if (i === 1) {
+                    if (!plan.lookAhead) {
+                        break;
+                    }
+                    this._planPath(plan, currentTime, this._destinationCount);
+                    for (const tile of bestLoadTileCandidates) {
+                        if (tile.inLoadArea) {
+                            tile.loadDeadline = destination.deadline;
+                        }
                     }
                 }
-                for (let i = 1; i < plan.samples.length; i++) {
-                    const sample = plan.samples[i];
-                    for (const level of sample.levels) {
-                        bestLoadTileCandidates = this._visitLoadSample(level, sample, currentTime, bestLoadTileCandidates);
-                    }
+                const sample = plan.samples[i];
+                if (!sample) {
+                    break;
+                }
+                for (const level of sample.levels) {
+                    bestLoadTileCandidates = this._visitLoadSample(level, sample, currentTime, bestLoadTileCandidates);
                 }
             }
         }
@@ -1800,31 +1775,20 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         this._destinationPending = this._destinationCount;
         this._destinationKnown = !!this._loadPlan;
 
-        // Load the new 'best' n tiles
-        if (withheld) {
+        // Load the new 'best' n tiles; a scheduled image leaves its wish list to the scheduler's pump().
+        const count = bestLoadTileCandidates.length;
+        if (withheld || count) {
             if (!this._schedulerRegistered) {
                 for (const tile of bestLoadTileCandidates) {
                     this._loadTile(tile, currentTime);
                 }
-                this._needsDraw = this._needsDraw || bestLoadTileCandidates.length > 0;
-            }
-            return false;
-        }
-        if (bestLoadTileCandidates && bestLoadTileCandidates.length > 0) {
-            if (!this._schedulerRegistered) {
-                // We need to set loading state immediatelly, if we need setTimeout() here,
-                // we should immediatelly set loading=true to all tiles
-                for (const tile of bestLoadTileCandidates) {
-                    if (tile) {
-                        this._loadTile(tile, currentTime);
-                    }
+                if (count) {
+                    this._needsDraw = true;
                 }
-                this._needsDraw = true;
             }
             return false;
-        } else {
-            return this._tilesLoading === 0;
         }
+        return this._tilesLoading === 0;
     },
 
     /**
@@ -2301,14 +2265,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
      * @returns {Number} time at which this image's own animation (position, scale, rotation) ends, 0 at rest
      */
     _animationEndTime: function() {
-        let end = 0;
-        const springs = [this._xSpring, this._ySpring, this._scaleSpring, this._degreesSpring];
-        for (let i = 0; i < springs.length; i++) {
-            if (!springs[i].isAtTargetValue()) {
-                end = Math.max(end, springs[i].target.time);
-            }
-        }
-        return end;
+        return $.Spring.animationEndTime([this._xSpring, this._ySpring, this._scaleSpring, this._degreesSpring]);
     },
 
     /**
@@ -3068,43 +3025,6 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
             }
             ensureValidDrawerType(origCache).then(markTileAsReady);
         }
-    },
-
-
-    /**
-     * Determines the 'best tiles' from the given 'last best' tiles and the
-     * tile in question. Keeps the best tiles sorted according to visibility and distance.
-     * @private
-     *
-     * @param {OpenSeadragon.Tile[]} previousBest The best tiles so far. Must be sorted. If not,
-     *    call previousBest.sort(this._sortTilesComparator) first.
-     * @param {OpenSeadragon.Tile} tile The new tile to consider.
-     * @param {Number} maxNTiles The max number of best tiles.
-     * @returns {OpenSeadragon.Tile[]} The new best tiles.
-     */
-    _compareTiles: function( previousBest, tile, maxNTiles ) {
-        if ( !previousBest ) {
-            return [tile];
-        }
-
-        let inserted = false;
-        for (let tileIndex = 0; tileIndex < previousBest.length; tileIndex++) {
-            const nextTile = previousBest[tileIndex];
-            if (this._sortTilesComparator(nextTile, tile) > 0) {
-                previousBest.splice(tileIndex, 0, tile);
-                inserted = true;
-                break;
-            }
-        }
-
-        if (!inserted) {
-            previousBest.push(tile);
-        }
-
-        if (previousBest.length > maxNTiles) {
-            previousBest.pop();
-        }
-        return previousBest;
     },
 
     /**

@@ -45,6 +45,8 @@ function usage() {
   --throttle rtt,downKbps  emulate a network on top (Chrome DevTools throttling)
   --timeout <ms>           hard limit per run (default: 180000)
   --headful                show the browser
+  --timeline               sample loader/scheduler state every 100 ms; kept only for runs slower than 2x
+                           the median of their combination (to diagnose dispatch stalls)
   --out <dir>              results directory (default: test/bench/results)
   --list                   list scenarios and exit`);
 }
@@ -69,6 +71,7 @@ function parseArgs(argv) {
         throttle: null,
         timeout: 180000,
         headful: false,
+        timeline: false,
         out: path.join(BENCH_DIR, 'results')
     };
     const list = v => v.split(',').map(x => x.trim()).filter(Boolean);
@@ -117,6 +120,7 @@ function parseArgs(argv) {
             }
             case '--timeout': opts.timeout = Number(next()); break;
             case '--headful': opts.headful = true; break;
+            case '--timeline': opts.timeline = true; break;
             case '--out': opts.out = path.resolve(next()); break;
             case '--list':
                 for (const [key, s] of Object.entries(Scenarios.SCENARIOS)) {
@@ -205,7 +209,7 @@ async function runOne(browser, pageBase, combo, opts) {
         origin: combo.origin,
         run: runId,
         timeout: String(opts.timeout)
-    }));
+    }, opts.timeline ? { timeline: '1' } : {}));
     const url = pageBase + '/bench/bench.html?' + params.toString();
 
     const context = await browser.createBrowserContext();
@@ -401,6 +405,31 @@ function writeSummary(results, meta, opts, outDir) {
     return { jsonFile, mdFile };
 }
 
+// Timelines are large: keep them only for runs whose open took more than twice the median of their combination.
+function keepSlowTimelines(results) {
+    const groups = new Map();
+    for (const r of results) {
+        const key = JSON.stringify(r.combo);
+        if (!groups.has(key)) {
+            groups.set(key, []);
+        }
+        groups.get(key).push(r);
+    }
+    for (const runs of groups.values()) {
+        const times = runs.map(r => r.openMs).filter(v => typeof v === 'number').sort((a, b) => a - b);
+        const median = times.length ? times[Math.floor(times.length / 2)] : Infinity;
+        for (const r of runs) {
+            if (r.ok && r.openMs <= 2 * median) {
+                delete r.timeline;
+            } else if (r.timeline) {
+                console.log('Slow run kept with timeline: ' + r.combo.scenario + ' ' + r.combo.origin + ' ' +
+                    variantLabel(r.combo.variant) + ' repeat ' + r.repeat + ', open ' + fmt(r.openMs) +
+                    ' (median ' + fmt(median) + ')');
+            }
+        }
+    }
+}
+
 async function main() {
     const opts = parseArgs(process.argv.slice(2));
     if (opts.summarizeFile) {
@@ -485,7 +514,8 @@ async function main() {
                 done++;
                 const status = r.error ? 'ERROR ' + r.error :
                     'open ' + fmt(r.openMs) + (r.zoomMs !== null && r.zoomMs !== undefined ? ' zoom ' + fmt(r.zoomMs) : '') +
-                    ' failed ' + r.tilesFailed + ' tiles ' + (r.server && r.server.tiles) + (r.ok ? '' : ' (incomplete)');
+                    ' failed ' + r.tilesFailed + ' tiles ' + (r.server && r.server.tiles) +
+                    ' max gap ' + fmt(r.maxGapMs) + ' at ' + fmt(r.maxGapAt) + (r.ok ? '' : ' (incomplete)');
                 console.log('[' + done + '/' + total + '] ' + combo.scenario + ' ' + combo.origin + ' ' + combo.build + ' ' +
                     variantLabel(combo.variant) + ': ' + status);
             }
@@ -497,6 +527,9 @@ async function main() {
         }
     }
 
+    if (opts.timeline) {
+        keepSlowTimelines(results);
+    }
     const { jsonFile, mdFile } = writeSummary(results, meta, opts, opts.out);
     console.log('\n' + results.length + ' runs in ' + Math.round((Date.now() - started) / 1000) + ' s');
     console.log('Results: ' + jsonFile + '\n         ' + mdFile);
