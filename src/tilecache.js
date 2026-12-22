@@ -1212,9 +1212,12 @@
             this._zombiesLoadedCount = 0;
             this._cachesLoaded = [];
             this._cachesLoadedCount = 0;
-            // Bumped whenever a cache record or a tile is added, renamed or released. A TiledImage compares it
-            // to tell whether the tile selection it built earlier still holds, see TiledImage#_canReuseTileSelection.
+            // Bumped by changes that can affect any image (clear, renames, data pipeline). Changes confined to
+            // known tiles bump their image's _cacheGeneration instead. A TiledImage compares both to tell whether
+            // the tile selection it built earlier still holds, see TiledImage#_canReuseTileSelection.
             this._generation = 0;
+            // cache key -> TiledImage (or Set of them) that looked the key up and missed, see noteCacheMiss()
+            this._cacheMisses = new Map();
         }
 
         /**
@@ -1255,7 +1258,6 @@
          * @returns {OpenSeadragon.CacheRecord} - The cache record the tile was attached to.
          */
         cacheTile(options) {
-            this._generation++;
             $.console.assert(options, "[TileCache.cacheTile] options is required");
             const theTile = options.tile;
             $.console.assert(theTile, "[TileCache.cacheTile] options.tile is required");
@@ -1271,6 +1273,16 @@
 
             let cacheRecord = this._cachesLoaded[cacheKey];
             if (!cacheRecord) {
+                // Images that missed this key can now take the record: their selection is stale.
+                const missed = this._cacheMisses.get(cacheKey);
+                if (missed) {
+                    this._cacheMisses.delete(cacheKey);
+                    if (missed instanceof Set) {
+                        missed.forEach(image => image._cacheGeneration++);
+                    } else {
+                        missed._cacheGeneration++;
+                    }
+                }
                 if (options.data === undefined) {
                     $.console.error("[TileCache.cacheTile] options.image was renamed to options.data. '.image' attribute " +
                         "has been deprecated and will be removed in the future.");
@@ -1316,6 +1328,8 @@
                 options.dataType = $.converter.guessType(options.data);
             }
 
+            this._touchRecord(cacheRecord);
+            this._touchTile(theTile);
             cacheRecord._ownerTileCache = this;
             cacheRecord.cacheKey = cacheKey;
             cacheRecord.addTile(theTile, options.data, options.dataType);
@@ -1632,6 +1646,7 @@
          */
         clearTilesFor(tiledImage) {
             this._generation++;
+            this._cacheMisses.clear();
             $.console.assert(tiledImage, '[TileCache.clearTilesFor] tiledImage is required');
             let tile;
 
@@ -1665,6 +1680,7 @@
          */
         clear(withZombies = true) {
             this._generation++;
+            this._cacheMisses.clear();
             for (const zombie in this._zombiesLoaded) {
                 this._zombiesLoaded[zombie].destroy();
             }
@@ -1716,6 +1732,50 @@
                 return [...this._tilesLoaded];
             }
             return this._tilesLoaded.filter(tile => tile.tiledImage === tiledImage);
+        }
+
+        /**
+         * Record that a TiledImage looked a cache key up and found nothing, so that the image is told (through
+         * its _cacheGeneration) once a record for the key appears.
+         * @private
+         * @param {String} cacheKey
+         * @param {OpenSeadragon.TiledImage} tiledImage
+         */
+        noteCacheMiss(cacheKey, tiledImage) {
+            const misses = this._cacheMisses;
+            if (misses.size >= 8192) {
+                // Keys of tiles that were never loaded pile up here; forgetting them means telling everybody.
+                misses.clear();
+                this._generation++;
+            }
+            const seen = misses.get(cacheKey);
+            if (!seen) {
+                misses.set(cacheKey, tiledImage);
+            } else if (seen instanceof Set) {
+                seen.add(tiledImage);
+            } else if (seen !== tiledImage) {
+                misses.set(cacheKey, new Set([seen, tiledImage]));
+            }
+        }
+
+        // private
+        // A change confined to this tile: only its image's selection is stale.
+        _touchTile(tile) {
+            const image = tile && tile.tiledImage;
+            if (image) {
+                image._cacheGeneration++;
+            } else {
+                this._generation++;
+            }
+        }
+
+        // private
+        _touchRecord(record) {
+            if (record && record._tiles) {
+                for (const tile of record._tiles) {
+                    this._touchTile(tile);
+                }
+            }
         }
 
         /**
@@ -1773,8 +1833,9 @@
          * @private
          */
         unloadCacheForTile(tile, key, destroy, okIfNotExists) {
-            this._generation++;
             const cacheRecord = this._cachesLoaded[key];
+            this._touchTile(tile);
+            this._touchRecord(cacheRecord);
             //unload record only if relevant - the tile exists in the record
             if (cacheRecord) {
                 if (cacheRecord.removeTile(tile)) {
@@ -1833,8 +1894,8 @@
          * @private
          */
         _unloadTile(tile, destroy, deleteAtIndex = undefined) {
-            this._generation++;
             $.console.assert(tile, '[TileCache._unloadTile] tile is required');
+            this._touchTile(tile);
 
             for (const key in tile._caches) {
                 //we are 'ok' to remove tile caches here since we later call destroy on tile, otherwise

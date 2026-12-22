@@ -579,6 +579,104 @@
         viewer.open({tileSource: '/test/data/testpattern.dzi'});
     });
 
+    // Opens two images whose downloads never start and counts, per image, how often the viewer's own frame loop
+    // rebuilds its tile selection.
+    const openTwoStalled = function(sources, callback) {
+        viewer = OpenSeadragon(OpenSeadragon.extend(true, {}, baseOptions, {
+            serverProtocol: 'http/1.1'
+        }));
+        viewer.addHandler('open', function() {
+            const images = [viewer.world.getItemAt(0), viewer.world.getItemAt(1)];
+            const rebuilds = [0, 0];
+            images.forEach((image, i) => {
+                image._loadTile = function() {};
+                const realUpdateLevels = image._updateLevelsForViewport;
+                image._updateLevelsForViewport = function() {
+                    rebuilds[i]++;
+                    return realUpdateLevels.apply(this, arguments);
+                };
+            });
+            // Runs step(rebuilt) after a few frames, rebuilt[i] telling whether image i rebuilt meanwhile.
+            const afterFrames = function(step) {
+                const before = rebuilds.slice();
+                setTimeout(() => step(rebuilds.map((count, i) => count > before[i])), 150);
+            };
+            // Let the first frames build both selections.
+            setTimeout(() => callback(images, afterFrames), 300);
+        });
+        viewer.open(sources);
+    };
+
+    // Large enough that one tile never completes the view. Downloads are stubbed out by openTwoStalled().
+    const syntheticSource = index => ({
+        width: 4096,
+        height: 4096,
+        tileSize: 256,
+        tileOverlap: 0,
+        getTileUrl: (level, x, y) => 'https://tiles.example.com/' + index + '/' + level + '/' + x + '_' + y
+    });
+
+    const landTile = function(image, tile) {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 4;
+        tile.loading = true;
+        image._setTileLoaded(tile, canvas.getContext('2d'), null, 'context2d');
+    };
+
+    QUnit.test('a tile landing in one image does not rebuild the selection of another', function(assert) {
+        const done = assert.async();
+        openTwoStalled([syntheticSource(0), syntheticSource(1)], function(images, afterFrames) {
+            const a = images[0];
+            assert.notOk(a.getFullyLoaded() || images[1].getFullyLoaded(), 'Both images are waiting for tiles.');
+            afterFrames(function(quiet) {
+                assert.deepEqual(quiet, [false, false], 'Nothing changes: both selections are reused.');
+
+                const tile = a._wishList[0];
+                landTile(a, tile);
+                afterFrames(function(landed) {
+                    assert.ok(tile.loaded, 'The tile of the first image is loaded.');
+                    assert.deepEqual(landed, [true, false],
+                        'Only the image that got the tile rebuilds; none of the other image\'s tiles changed.');
+
+                    a._tileCache.unloadTile(tile, true);
+                    afterFrames(function(evicted) {
+                        assert.deepEqual(evicted, [true, false], 'Evicting the tile rebuilds only its image.');
+
+                        a._tileCache.clear();
+                        afterFrames(function(cleared) {
+                            assert.deepEqual(cleared, [true, true], 'Clearing the cache rebuilds every image.');
+                            done();
+                        });
+                    });
+                });
+            });
+        });
+    });
+
+    QUnit.test('a tile landing under a shared cache key rebuilds the images that missed it', function(assert) {
+        const done = assert.async();
+        // The same tile urls twice: both images look up the same cache keys.
+        openTwoStalled([syntheticSource(0), syntheticSource(0)], function(images, afterFrames) {
+            const a = images[0];
+            const b = images[1];
+            afterFrames(function(quiet) {
+                assert.deepEqual(quiet, [false, false], 'Nothing changes: both selections are reused.');
+
+                const tile = a._wishList[0];
+                const twin = b.tilesMatrix[tile.level][tile.x][tile.y];
+                assert.ok(twin && twin.originalCacheKey === tile.originalCacheKey && !twin.loaded && !twin.loading,
+                    'The second image wants the same tile and does not have it.');
+
+                landTile(a, tile);
+                afterFrames(function(landed) {
+                    assert.ok(landed[1], 'The second image missed that key before, so it rebuilds.');
+                    assert.ok(twin.loading || twin.loaded, 'And takes the tile from the cache instead of downloading it.');
+                    done();
+                });
+            });
+        });
+    });
+
     // ----------
 
     QUnit.test('a selection keeps only the best candidates', function(assert) {

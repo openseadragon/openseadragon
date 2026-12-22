@@ -22,6 +22,8 @@ const BENCH_DIR = __dirname;
 const RUNNER_KEYS = ['cpu'];
 // A group whose runs spread more than this (max / min) on a key metric is flagged as unstable.
 const UNSTABLE_SPREAD = 1.5;
+// Time metrics also need this absolute spread (max - min, ms): a 1.5x spread on a 500 ms open is noise.
+const UNSTABLE_MIN_DELTA_MS = 1000;
 
 function usage() {
     console.log(`Usage: node test/bench/run.js [options]
@@ -47,6 +49,9 @@ function usage() {
   --headful                show the browser
   --timeline               sample loader/scheduler state every 100 ms; kept only for runs slower than 2x
                            the median of their combination (to diagnose dispatch stalls)
+  --profile [ms]           CPU profile every run: the top functions by self time go into the result, and runs
+                           whose open took longer than ms (default 12000) save the raw profile to
+                           results/profiles/<run>.cpuprofile (open it in Chrome DevTools, Performance)
   --out <dir>              results directory (default: test/bench/results)
   --list                   list scenarios and exit`);
 }
@@ -72,6 +77,7 @@ function parseArgs(argv) {
         timeout: 180000,
         headful: false,
         timeline: false,
+        profile: 0,
         out: path.join(BENCH_DIR, 'results')
     };
     const list = v => v.split(',').map(x => x.trim()).filter(Boolean);
@@ -121,6 +127,11 @@ function parseArgs(argv) {
             case '--timeout': opts.timeout = Number(next()); break;
             case '--headful': opts.headful = true; break;
             case '--timeline': opts.timeline = true; break;
+            case '--profile': {
+                const ms = Number(argv[i + 1]);
+                opts.profile = isFinite(ms) && ms > 0 ? (i++, ms) : 12000;
+                break;
+            }
             case '--out': opts.out = path.resolve(next()); break;
             case '--list':
                 for (const [key, s] of Object.entries(Scenarios.SCENARIOS)) {
@@ -233,15 +244,51 @@ async function runOne(browser, pageBase, combo, opts) {
                 uploadThroughput: opts.throttle.down * 1024 / 8
             });
         }
+        let profiler = null;
+        if (opts.profile) {
+            profiler = await page.createCDPSession();
+            await profiler.send('Profiler.enable');
+            await profiler.send('Profiler.setSamplingInterval', { interval: 500 });
+            await profiler.send('Profiler.start');
+            await profiler.send('Performance.enable');
+        }
         await page.goto(url, { waitUntil: 'load' });
         await page.waitForFunction('window.__benchResult', { timeout: opts.timeout + 30000, polling: 250 });
         const result = await page.evaluate(() => window.__benchResult);
+        if (profiler) {
+            const { profile } = await profiler.send('Profiler.stop');
+            result.profileTop = profileTop(profile, 25);
+            const { metrics } = await profiler.send('Performance.getMetrics');
+            const metric = name => (metrics.find(m => m.name === name) || {}).value;
+            result.heapMB = { used: Math.round(metric('JSHeapUsedSize') / 1048576),
+                total: Math.round(metric('JSHeapTotalSize') / 1048576) };
+            if (!(result.openMs <= opts.profile)) {
+                const dir = path.join(opts.out || path.join(BENCH_DIR, 'results'), 'profiles');
+                fs.mkdirSync(dir, { recursive: true });
+                result.profileFile = path.join(dir, runId + '.cpuprofile');
+                fs.writeFileSync(result.profileFile, JSON.stringify(profile));
+            }
+        }
         return Object.assign({ url, combo, pageErrors }, result);
     } catch (err) {
         return { ok: false, url, combo, pageErrors, error: String(err.message || err) };
     } finally {
         await context.close().catch(() => {});
     }
+}
+
+// Self time per function of a CDP CPU profile, in ms, largest first: [ms, 'name file:line'].
+function profileTop(profile, count) {
+    const self = new Map();
+    const byId = new Map(profile.nodes.map(n => [n.id, n]));
+    const deltas = profile.timeDeltas || [];
+    for (let i = 0; i < profile.samples.length; i++) {
+        const node = byId.get(profile.samples[i]);
+        const f = node.callFrame;
+        const key = (f.functionName || '(anonymous)') + ' ' + (f.url ? f.url.replace(/^.*\//, '') + ':' + (f.lineNumber + 1) : '');
+        self.set(key, (self.get(key) || 0) + (deltas[i + 1] || 0) / 1000);
+    }
+    return [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, count).map(([k, ms]) => [Math.round(ms), k.trim()]);
 }
 
 // ----------------------------------------------------------------------------------------------------------
@@ -305,7 +352,9 @@ function summarize(results, opts) {
             row.p90[name] = quantile(values, 0.9);
             row.min[name] = quantile(values, 0);
             row.max[name] = quantile(values, 1);
-            if (SPREAD_METRICS.indexOf(name) !== -1 && row.min[name] > 0 && row.max[name] / row.min[name] > UNSTABLE_SPREAD) {
+            if (SPREAD_METRICS.indexOf(name) !== -1 && row.min[name] > 0 &&
+                row.max[name] / row.min[name] > UNSTABLE_SPREAD &&
+                (!/ ms$/.test(name) || row.max[name] - row.min[name] > UNSTABLE_MIN_DELTA_MS)) {
                 row.unstable.push(name);
             }
         }
@@ -345,7 +394,7 @@ function markdown(rows, meta) {
         '- page: ' + meta.page, '- repeat: ' + meta.repeat + (meta.throttle ? ', throttle ' + JSON.stringify(meta.throttle) : ''),
         '', 'Median [min-max] over the repetitions. Ratios are this build / ' + meta.compareTo + ' medians; below 1 is better for ' +
         'every column. "unstable" marks groups whose runs spread more than ' + UNSTABLE_SPREAD + 'x on ' +
-        SPREAD_METRICS.join(', ') + ': look at the individual runs below before trusting the median.', ''];
+        SPREAD_METRICS.join(', ') + ' (times also by more than ' + UNSTABLE_MIN_DELTA_MS + ' ms): look at the individual runs below before trusting the median.', ''];
     const scenarios = [...new Set(rows.map(r => r.scenario))];
     for (const scenario of scenarios) {
         lines.push('## ' + scenario + ': ' + Scenarios.SCENARIOS[scenario].label, '');

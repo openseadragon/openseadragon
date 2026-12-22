@@ -158,6 +158,12 @@
             const reason = String(event.message || 'unknown').slice(0, 80);
             m.failReasons[reason] = (m.failReasons[reason] || 0) + 1;
         });
+        // An opened image is progress too: with slow info requests and a short tile timeout, opening every
+        // image can take longer than the idle limit before the first tile arrives. Not counted in maxGapMs,
+        // which is about tiles.
+        viewer.world.addHandler('add-item', () => {
+            m.lastProgress = performance.now();
+        });
         viewer.addHandler('add-item-failed', event => {
             m.lastProgress = performance.now();
             const reason = 'add-item-failed: ' + String(event.message || '').slice(0, 60);

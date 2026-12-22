@@ -245,6 +245,9 @@ $.TiledImage = function( options ) {
         // What the last tile selection was built against, see _canReuseTileSelection().
         _selectionDirty:                   true,
         _selectionCacheGeneration:         -1,
+        _selectionImageGeneration:         -1,
+        // Bumped by the TileCache when a change touches this image's tiles, see TileCache#_touchTile().
+        _cacheGeneration:                  0,
         _selectionInvalidatedAt:           -1,
         _frameStamp:                       0,
         _loadPlan:                         null,
@@ -413,7 +416,8 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
     /**
      * Temporarily raise the number of tile downloads started per frame, so that a view which just became
      * incomplete refills quickly instead of at the steady-state rate. Decays back to maxTilesPerFrame in
-     * _updateLevelsForViewport(), one halving per frame.
+     * _updateLevelsForViewport(): one halving per frame, or with serverProtocol false one per pyramid level
+     * visited, as before the scheduler.
      * @private
      */
     _boostTileLoadingRate: function() {
@@ -437,6 +441,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         if (updated || viewportChanged || (!this._fullyLoaded && !this._canReuseTileSelection())) {
             // Stamped before the rebuild: a change the rebuild itself causes is seen next frame.
             this._selectionCacheGeneration = this._tileCache._generation;
+            this._selectionImageGeneration = this._cacheGeneration;
             this._selectionInvalidatedAt = this.viewer.world.__invalidatedAt;
             this._selectionDirty = false;
             const fullyLoadedFlag = this._updateLevelsForViewport();
@@ -475,6 +480,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         }
         const viewer = this.viewer;
         if (this._selectionCacheGeneration !== this._tileCache._generation ||
+            this._selectionImageGeneration !== this._cacheGeneration ||
             this._selectionInvalidatedAt !== viewer.world.__invalidatedAt) {
             return false;
         }
@@ -1657,6 +1663,8 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         const maxLevel = this.source.maxLevel || 0;
 
         let coverageSucceeded = false;
+        // Pyramid levels passed to _updateLevel() this frame; the legacy loader decays its boost per level.
+        let levelsVisited = 0;
 
         let maxPxRatio = this.source.getPixelRatio(maxLevel).x;
 
@@ -1681,6 +1689,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
             }
 
             // Update the level and keep track of 'best' tiles to load
+            levelsVisited++;
             const result = this._updateLevel(
                 level,
                 this._getLevelOpacity(currentRenderPixelRatio),
@@ -1721,6 +1730,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
                 ).x * this._scaleSpring.current.value;
 
             // Update the level and keep track of 'best' tiles to load
+            levelsVisited++;
             const result = this._updateLevel(
                 level,
                 this._getLevelOpacity(currentRenderPixelRatio),
@@ -1738,11 +1748,26 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         }
 
 
-        // _currentMaxTilesPerFrame is temporarily boosted whenever new tiles become needed; bring it down once
-        // per frame if necessary. This must not live in _updateLevel(), which runs once per pyramid level and
-        // would collapse the whole boost within a single frame.
-        if (this._currentMaxTilesPerFrame > this.maxTilesPerFrame) {
-            this._currentMaxTilesPerFrame = Math.max(Math.ceil(this._currentMaxTilesPerFrame / 2), this.maxTilesPerFrame);
+        // _currentMaxTilesPerFrame is temporarily boosted whenever new tiles become needed.
+        if (this.serverProtocol) {
+            // Scheduled: bring it down once per frame. Per pyramid level, the whole boost would collapse
+            // within a single frame.
+            if (this._currentMaxTilesPerFrame > this.maxTilesPerFrame) {
+                this._currentMaxTilesPerFrame = Math.max(Math.ceil(this._currentMaxTilesPerFrame / 2), this.maxTilesPerFrame);
+            }
+        } else {
+            // serverProtocol: false must behave as before the scheduler: one halving per visited level, and
+            // the candidates capped at the allowance of the last level visited. Halving per frame instead
+            // starts about ten downloads per image at once, which with many images floods the browser's
+            // connection pool and times tiles out while they wait behind info requests.
+            let limit = this._currentMaxTilesPerFrame;
+            for (let i = 0; i < levelsVisited; i++) {
+                this._loadCandidateLimit = limit;
+                if (limit > this.maxTilesPerFrame) {
+                    limit = Math.max(Math.ceil(limit / 2), this.maxTilesPerFrame);
+                }
+            }
+            this._currentMaxTilesPerFrame = limit;
         }
 
         // The destination first: its missing tile count decides whether there is time for the path.
@@ -2089,11 +2114,14 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
 
         // Try-find will populate tile with data if equal tile exists in system. A miss holds until the cache
         // changes, so a tile waiting for its download is not looked up again every frame.
-        if (!tile.loading && tile._cacheMissGeneration !== this._tileCache._generation) {
+        if (!tile.loading && (tile._cacheMissGeneration !== this._tileCache._generation ||
+                tile._cacheMissImageGeneration !== this._cacheGeneration)) {
             if (this._tryFindTileCacheRecord(tile)) {
                 loadingCoverage = true;
             } else {
                 tile._cacheMissGeneration = this._tileCache._generation;
+                tile._cacheMissImageGeneration = this._cacheGeneration;
+                this._tileCache.noteCacheMiss(tile.originalCacheKey, this);
             }
         }
 

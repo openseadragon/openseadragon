@@ -286,6 +286,50 @@
     });
 
     // ----------
+    QUnit.test('with serverProtocol false the boost decays once per level visited, as before the scheduler', function(assert) {
+        const done = assert.async();
+        const previousProtocol = viewer.serverProtocol;
+        viewer.serverProtocol = false;
+
+        viewer.addHandler('open', function() {
+            viewer.serverProtocol = previousProtocol;
+            const image = viewer.world.getItemAt(0);
+            assert.notOk(image.serverProtocol, 'The image loads without the scheduler.');
+            const steady = image.maxTilesPerFrame;
+
+            // Count the levels one frame visits.
+            let levels = 0;
+            const originalUpdateLevel = image._updateLevel;
+            image._updateLevel = function() {
+                levels++;
+                return originalUpdateLevel.apply(this, arguments);
+            };
+
+            image._boostTileLoadingRate();
+            image._updateLevelsForViewport();
+            image._updateLevel = originalUpdateLevel;
+            assert.ok(levels > 1, 'The frame visits several levels.');
+
+            // Halving 10x per visited level; the candidates are capped at the allowance of the last level.
+            let expected = steady * 10;
+            let lastLevelLimit = expected;
+            for (let i = 0; i < levels; i++) {
+                lastLevelLimit = expected;
+                expected = Math.max(Math.ceil(expected / 2), steady);
+            }
+            assert.equal(image._currentMaxTilesPerFrame, expected, 'One halving per visited level.');
+            assert.equal(image._loadCandidateLimit, lastLevelLimit,
+                'Candidates are capped at the allowance of the last level visited.');
+
+            done();
+        });
+
+        viewer.open({
+            tileSource: '/test/data/testpattern.dzi'
+        });
+    });
+
+    // ----------
     QUnit.test('tile load rate is re-boosted whenever tiles become needed', function(assert) {
         const done = assert.async();
 

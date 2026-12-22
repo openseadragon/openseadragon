@@ -42,11 +42,12 @@
             actions: ['open']
         },
         'grid-60': {
-            label: '60 DZIs in a grid, default settings; slow info requests fill the connection pool',
+            label: '60 DZIs in a grid, 10 s tile timeout; slow info requests fill the connection pool',
             layout: { type: 'grid', count: 60, cols: 10 },
             image: { size: 1024, tile: 256 },
             server: { info: 1500, delay: 400, workers: 6 },
-            viewer: {},
+            // Short enough that tiles queued behind info requests time out on a loader without the scheduler.
+            viewer: { timeout: 10000 },
             actions: ['open']
         },
         'stacked-20': {

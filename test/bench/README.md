@@ -80,7 +80,7 @@ Tiles are generated on the fly: one colour per level, a checker over x/y, and a 
 |---|---|
 | `single-large` | one 32768² image, 50 ms per tile: open, animated zoom ×8, then an immediate jump to another region |
 | `grid-20` | 20 one-tile DZIs in a grid |
-| `grid-60` | 60 DZIs in a grid, default settings; 1.5 s info requests and a 6-worker server fill the connection pool, so tiles wait behind info requests until they time out |
+| `grid-60` | 60 DZIs in a grid, 10 s tile timeout; 1.5 s info requests and a 6-worker server fill the connection pool, so tiles wait behind info requests until they time out |
 | `stacked-20` | 20 stacked DZIs (420 tiles), `imageLoaderLimit: 2`, tiles over AJAX, `maxImageCacheCount` 200 vs 2000 |
 
 Any part can be overridden from the command line (`--set`) or multiplied (`--variants`):
@@ -120,11 +120,11 @@ Every run uses a fresh browser context, so no connections or cache carry over, w
 disabled and a 1024×768 viewer.
 
 The summary shows the median with [min-max] over the repetitions. Groups whose runs spread more than 1.5×
-on open, jump or tile requests are flagged as unstable, and their individual runs are listed, because a
+on open, jump or tile requests (and, for times, by more than 1 s) are flagged as unstable, and their individual runs are listed, because a
 median of a bimodal group hides its bad runs.
 
 A run ends when every image is fully loaded and the view has settled. If tiles fail, the view never becomes
-fully loaded, so the run instead ends once nothing has loaded or failed for `timeout + 3 s` (the viewer's
+fully loaded, so the run instead ends once no tile has loaded or failed and no image has opened for `timeout + 3 s` (the viewer's
 tile timeout, 30 s by default), or at the hard limit. Such runs are reported as incomplete, with
 `settledMs` set to the time of the last progress.
 
