@@ -2082,19 +2082,21 @@ function OpenSeadragon( options ){
 
 
         /**
-         * Returns the current milliseconds, using Date.now() if available
+         * Returns the current milliseconds. This is Date.now(), except that it never goes backwards:
+         * if the system clock is set back, time carries on from the last value.
          * @function
          */
         now: function( ) {
-            if (Date.now) {
-                $.now = Date.now;
-            } else {
-                $.now = function() {
-                    return new Date().getTime();
-                };
-            }
+            let offset = 0;
+            let last = Date.now();
+            $.now = function() {
+                const time = Date.now();
+                offset = Math.max(offset, last - time);
+                last = time + offset;
+                return last;
+            };
 
-            return $.now();
+            return last;
         },
 
 
