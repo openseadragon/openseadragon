@@ -76,4 +76,51 @@
         done();
     });
 
+    QUnit.test('system clock set back', function(assert) {
+        const done = assert.async();
+        // The library picks its clock once, so load a second copy that starts with a fake system clock.
+        // The coverage page loads the instrumented source files instead of the build.
+        const scripts = Array.from(document.querySelectorAll(
+            'script[src^="/build/openseadragon/"], script[src^="/instrumented/src/"]'
+        ));
+        const frame = document.createElement('iframe');
+        document.body.appendChild(frame);
+        const frameWindow = frame.contentWindow;
+
+        let systemTime = 1000000;
+        frameWindow.Date.now = function() {
+            return systemTime;
+        };
+
+        const runTest = function() {
+            const spring = new frameWindow.OpenSeadragon.Spring({
+                initial: 5,
+                animationTime: 1,
+                springStiffness: 5
+            });
+
+            systemTime -= 8000;
+            spring.update();
+            assert.equal(spring.current.value, 5, 'spring at rest keeps its value');
+
+            spring.springTo(6);
+            systemTime -= 8000;
+            spring.update();
+            assert.ok(spring.current.value >= 5 && spring.current.value <= 6,
+                'moving spring stays between its start and target, got ' + spring.current.value);
+
+            frame.remove();
+            done();
+        };
+
+        const frameScripts = scripts.map(function(script) {
+            const frameScript = frame.contentDocument.createElement('script');
+            frameScript.async = false; // run in order
+            frameScript.src = script.src;
+            return frameScript;
+        });
+        frameScripts[frameScripts.length - 1].onload = runTest;
+        frame.contentDocument.body.append(...frameScripts);
+    });
+
 })();
