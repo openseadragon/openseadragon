@@ -34,17 +34,25 @@
 
 (function( $ ){
 
-// Concurrent requests per origin, by wire protocol.
+// Concurrent requests per origin, by wire protocol. HTTP/1.1 books two over the browser's six connections: those
+// wait in the browser's queue and start the moment a connection frees, without waiting for the main thread.
 const BASE_LIMITS = {
-    'http/1.1': 6,
-    'http/1.0': 6,
+    'http/1.1': 8,
+    'http/1.0': 8,
     h2: 24,
     h2c: 24,
     h3: 24
 };
-// An https:// origin whose protocol could not be detected; usually HTTP/2 or later.
-const UNKNOWN_HTTPS_LIMIT = 16;
+// An https:// origin whose protocol could not be detected; usually HTTP/2 or later. Guessing HTTP/2 costs an
+// HTTP/1.1 server little (the extra requests queue in the browser), guessing lower costs an HTTP/2 one a lot.
+const UNKNOWN_HTTPS_LIMIT = 24;
 const FALLBACK_LIMIT = 6;
+// A loopback origin (localhost, 127.0.0.0/8, [::1]) has no shared link to protect. A slot freed by the network
+// stays idle until the main thread handles the completion, which with fast tiles costs more than the cap saves:
+// HTTP/1.1 gets twice the browser's six, and multiplexing protocols get more.
+const LOOPBACK_HTTP1_LIMIT = 12;
+const LOOPBACK_LIMIT = 64;
+const LOOPBACK_ORIGIN = /^[a-z][a-z0-9+.-]*:\/\/(?:(?:[^/]*\.)?localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/i;
 // Shared budget for tiles without a real origin (data: URLs, blobs, custom loaders).
 const FALLBACK_ORIGIN = '*';
 // Resource entries without a protocol (no Timing-Allow-Origin) before detection gives up on an origin.
@@ -53,7 +61,6 @@ const MAX_PROTOCOL_PROBES = 10;
 // tileLoadBudget: 'adaptive' controller, see noteFinish() and _adjustBudget(). Plain consts, not an object,
 // so the minifier inlines them.
 const ADAPTIVE_MIN_BUDGET = 2;
-const ADAPTIVE_CEILING_UNKNOWN = 24;
 const ADAPTIVE_STEP = 0.25;
 const ADAPTIVE_QUEUE_TOLERANCE = 0.15;
 const ADAPTIVE_MIN_ROUND = 6;
@@ -353,22 +360,20 @@ $.TileLoadScheduler.prototype = {
             this._resetBudget(record);
         }
 
+        const loopback = LOOPBACK_ORIGIN.test(origin);
         let limit = Infinity;
-        let start = Infinity;
         for (const image of images) {
-            // The most conservative image wins; adaptive mode may grow past a guessed protocol's limit.
+            // The most conservative image wins.
             const protocol = this._protocolFor(image, origin, record);
-            const known = protocol ? BASE_LIMITS[protocol] : UNKNOWN_HTTPS_LIMIT;
-            limit = Math.min(limit, protocol || !record.adaptive ? known : ADAPTIVE_CEILING_UNKNOWN);
-            start = Math.min(start, known);
+            const known = loopback ? (protocol === 'http/1.1' || protocol === 'http/1.0' ? LOOPBACK_HTTP1_LIMIT :
+                LOOPBACK_LIMIT) : protocol ? BASE_LIMITS[protocol] : UNKNOWN_HTTPS_LIMIT;
+            limit = Math.min(limit, known);
             const jobLimit = image._imageLoader && image._imageLoader.jobLimit;
             if (jobLimit) {
                 limit = Math.min(limit, jobLimit);
-                start = Math.min(start, jobLimit);
             }
         }
         record.limit = limit === Infinity ? FALLBACK_LIMIT : limit;
-        record.start = start === Infinity ? FALLBACK_LIMIT : start;
         return record.limit;
     },
 
@@ -385,7 +390,7 @@ $.TileLoadScheduler.prototype = {
             return ceiling;
         }
         if (!record.budget) {
-            record.budget = record.start;
+            record.budget = ceiling;
         }
         return Math.min(record.budget, ceiling);
     },
@@ -527,8 +532,8 @@ $.TileLoadScheduler.prototype = {
         origin = origin || FALLBACK_ORIGIN;
         let record = this._origins.get(origin);
         if (!record) {
-            // limit and start cache limitFor(); limit 0 means stale
-            record = {inFlight: 0, protocol: null, probes: 0, limit: 0, start: 0, adaptive: false, latency: 0};
+            // limit caches limitFor(); 0 means stale
+            record = {inFlight: 0, protocol: null, probes: 0, limit: 0, adaptive: false, latency: 0};
             this._resetBudget(record);
             this._origins.set(origin, record);
         }

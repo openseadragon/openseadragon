@@ -77,8 +77,8 @@
 
         // An undetected https:// origin is most likely HTTP/2 or later, but might be HTTP/1.1: a moderate
         // guess between the two figures, and in the default fixed mode the budget is the limit.
-        assert.equal(scheduler.limitFor(origin), 16, 'An undetected https origin gets the moderate guess.');
-        assert.equal(scheduler.budgetFor(origin), 16, 'In fixed mode the budget is the limit.');
+        assert.equal(scheduler.limitFor(origin), 24, 'An undetected https origin is guessed to be HTTP/2.');
+        assert.equal(scheduler.budgetFor(origin), 24, 'In fixed mode the budget is the limit.');
 
         scheduler.noteProtocol(origin, 'h2');
         assert.equal(scheduler.limitFor(origin), 24, 'A detected multiplexing protocol sets the ceiling.');
@@ -88,8 +88,8 @@
         // imageLoaderLimit are construction-time options; poking them directly bypasses the cache.
         image.serverProtocol = 'http/1.1';
         scheduler._invalidateLimits();
-        assert.equal(scheduler.limitFor(origin), 6, 'A stated protocol beats a detected one.');
-        assert.equal(scheduler.budgetFor(origin), 6, 'The budget never exceeds the ceiling.');
+        assert.equal(scheduler.limitFor(origin), 8, 'A stated protocol beats a detected one.');
+        assert.equal(scheduler.budgetFor(origin), 8, 'The budget never exceeds the ceiling.');
 
         image.serverProtocol = 'auto';
         image._imageLoader.jobLimit = 3;
@@ -110,7 +110,7 @@
         scheduler.assignOrigin(image, origin + '/a/1.jpg');
 
         // Browsers speak HTTP/2 and HTTP/3 only over TLS, so there is nothing to detect or guess.
-        assert.equal(scheduler.limitFor(origin), 6, 'A plain http origin gets the HTTP/1.1 limit.');
+        assert.equal(scheduler.limitFor(origin), 8, 'A plain http origin gets the HTTP/1.1 limit.');
         assert.ok(!scheduler._needsDetection(), 'A plain http origin needs no detection.');
         assert.ok(!scheduler._observing, 'Resource timing is not watched for it.');
 
@@ -118,6 +118,32 @@
         image.serverProtocol = 'h2';
         scheduler._invalidateLimits();
         assert.equal(scheduler.limitFor(origin), 24, 'A stated protocol beats the scheme.');
+    });
+
+    // ----------
+
+    QUnit.test('a loopback origin gets more requests than a remote one', function(assert) {
+        const limitOf = function(origin, serverProtocol, jobLimit) {
+            const image = {serverProtocol: serverProtocol || 'auto', _schedulerOrigin: origin,
+                _imageLoader: {jobLimit: jobLimit || 0}};
+            scheduler.register(image);
+            const limit = scheduler.limitFor(origin);
+            scheduler.unregister(image);
+            return limit;
+        };
+
+        // A fast local server is held back by the main thread refilling freed slots, not by a shared link.
+        assert.equal(limitOf('http://localhost:8000'), 12, 'HTTP/1.1 on localhost gets twice the browser\'s six.');
+        assert.equal(limitOf('http://127.0.0.1:8080'), 12, 'So does 127.0.0.1.');
+        assert.equal(limitOf('http://tiles.localhost'), 12, 'And a *.localhost name.');
+        assert.equal(limitOf('https://localhost:8443'), 64, 'An undetected https loopback origin gets the most.');
+        assert.equal(limitOf('https://[::1]:8443', 'h2'), 64, 'So does a stated multiplexing protocol on [::1].');
+        assert.equal(limitOf('https://localhost:8443', 'http/1.1'), 12, 'A stated HTTP/1.1 keeps its own figure.');
+        assert.equal(limitOf('http://localhost:8000', null, 3), 3, 'imageLoaderLimit still caps a loopback origin.');
+
+        assert.equal(limitOf('http://localhost.example.com'), 8, 'A remote name that only starts with localhost is not loopback.');
+        assert.equal(limitOf('http://127.0.0.1.example.com'), 8, 'Nor is one that starts with a loopback address.');
+        assert.equal(limitOf('https://tiles.example.com'), 24, 'A remote origin keeps its limit.');
     });
 
     // ----------
@@ -130,11 +156,11 @@
 
         for (let i = 0; i < 40; i++) {
             record.saturated = true;
-            for (let c = 1; c <= 16; c++) {
+            for (let c = 1; c <= 24; c++) {
                 scheduler.noteFinish(origin, 100 * c, c);
             }
         }
-        assert.equal(scheduler.budgetFor(origin), 16, 'Queueing waits do not shrink a fixed budget.');
+        assert.equal(scheduler.budgetFor(origin), 24, 'Queueing waits do not shrink a fixed budget.');
         assert.equal(record.roundCount, 0, 'The controller keeps no rounds in fixed mode.');
         assert.ok(scheduler.latencyFor(origin) > 150, 'Latency, which the planner uses, is still measured.');
     });
@@ -147,12 +173,14 @@
         const b = {serverProtocol: 'auto', tileLoadBudget: 'fixed', _schedulerOrigin: origin, _imageLoader: {jobLimit: 0}};
         scheduler.register(a);
         assert.ok(scheduler._isAdaptive(origin), 'A single adaptive image makes the origin adaptive.');
-        assert.equal(scheduler.limitFor(origin), 24, 'An adaptive guess may grow up to the ceiling.');
-        assert.equal(scheduler.budgetFor(origin), 16, 'It starts at the guess.');
+        assert.equal(scheduler.limitFor(origin), 24, 'The ceiling is the guessed protocol\'s limit.');
+        assert.equal(scheduler.budgetFor(origin), 24, 'It starts at the ceiling.');
+        scheduler._recordFor(origin).budget = 12;
+        assert.equal(scheduler.budgetFor(origin), 12, 'An adaptive budget can sit below it.');
 
         scheduler.register(b);
         assert.ok(!scheduler._isAdaptive(origin), 'One fixed image keeps the origin fixed.');
-        assert.equal(scheduler.budgetFor(origin), 16, 'Fixed again: the guess is the limit.');
+        assert.equal(scheduler.budgetFor(origin), 24, 'Fixed again: the budget is the limit.');
 
         scheduler.unregister(b);
         assert.ok(scheduler._isAdaptive(origin), 'Removing it makes the origin adaptive again.');
@@ -175,7 +203,7 @@
 
         navigator.serverProtocol = 'http/1.1';
         scheduler._invalidateLimits(); // construction-time option poked directly, see above
-        assert.equal(scheduler.limitFor(origin), 6, 'An image stating a lower protocol lowers the origin.');
+        assert.equal(scheduler.limitFor(origin), 8, 'An image stating a lower protocol lowers the origin.');
     });
 
     // ----------
@@ -354,7 +382,7 @@
             serverProtocol: 'auto', tileLoadBudget: 'adaptive', _schedulerOrigin: origin, _imageLoader: {jobLimit: 0}
         };
         scheduler.register(image);
-        assert.equal(scheduler.budgetFor(origin), 16, 'An undetected https origin starts at the guess.');
+        assert.equal(scheduler.budgetFor(origin), 24, 'An undetected https origin starts at the guess.');
 
         const record = scheduler._recordFor(origin);
         // One round is `budget` completions, dispatched into a pipeline holding 1 .. budget requests;
@@ -368,21 +396,10 @@
         };
         const flat = () => 100;
 
-        // Growing takes two consecutive flat rounds with enough samples in both bands.
-        for (let i = 0; i < 2; i++) {
-            round(flat);
-        }
-        assert.equal(scheduler.budgetFor(origin), 20, 'Flat waits with every slot in use grow the budget.');
-
         for (let i = 0; i < 4; i++) {
-            round(flat, false);
-        }
-        assert.equal(scheduler.budgetFor(origin), 20, 'Flat waits without saturation change nothing.');
-
-        for (let i = 0; i < 40; i++) {
             round(flat);
         }
-        assert.equal(scheduler.budgetFor(origin), 24, 'Growth stops at the ceiling for a guessed protocol.');
+        assert.equal(scheduler.budgetFor(origin), 24, 'Flat waits never take the budget past the ceiling.');
 
         // An origin that keeps up with 8 requests and queues beyond that: a request dispatched behind more
         // than 8 others waits in proportion. Requests dispatched into the fuller half of the budget then
@@ -394,6 +411,25 @@
         }
         const settled = scheduler.budgetFor(origin);
         assert.ok(settled >= 8 && settled <= 14, 'The budget settles where waits stop inflating, at ' + settled);
+
+        // Once the origin keeps up again, flat rounds with every slot in use grow the budget back.
+        for (let i = 0; i < 4; i++) {
+            round(flat, false);
+        }
+        assert.equal(scheduler.budgetFor(origin), settled, 'Flat waits without saturation change nothing.');
+        for (let i = 0; i < 10 && scheduler.budgetFor(origin) === settled; i++) {
+            round(flat);
+        }
+        assert.ok(scheduler.budgetFor(origin) > settled, 'Flat waits with every slot in use grow the budget.');
+        for (let i = 0; i < 40; i++) {
+            round(flat);
+        }
+        assert.equal(scheduler.budgetFor(origin), 24, 'Growth stops at the ceiling.');
+
+        // Queueing again brings it back down before the next part.
+        for (let i = 0; i < 30; i++) {
+            round(knee8);
+        }
 
         // An origin that queues on any concurrency at all is driven down to the floor, which stays above
         // one so progress never stops.
