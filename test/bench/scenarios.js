@@ -1,6 +1,6 @@
 // Benchmark scenarios, shared by the bench page (window.BenchScenarios) and the runner (require).
 //
-// layout:  single | grid | stacked, with count images (grid: cols per row)
+// layout:  single | grid | stacked, with count images (grid: cols per row; cols: 'count' puts them all in one row)
 // image:   size (px, square) and tile (px) of every synthetic DZI
 // server:  behaviour of the tile server for this scenario, encoded into the tile URLs:
 //          delay (ms per tile), jitter (0-1), workers (tiles served at once, the rest queue at the server),
@@ -8,7 +8,8 @@
 // viewer:  OpenSeadragon options on top of the bench defaults
 // actions: open (time until everything is fully loaded), zoom (animated zoom, time until fully loaded again;
 //          split into the animation itself and what is left after arrival), jump (move to another region
-//          without animation: pure loading time, independent of animationTime)
+//          without animation: pure loading time, independent of animationTime), pan (steady drag at
+//          pan.speed viewport widths per second for pan.ms, then time until fully loaded again)
 // variants: axes the runner multiplies by default for this scenario, on top of the command line ones
 (function (root, factory) {
     const scenarios = factory();
@@ -58,6 +59,27 @@
             viewer: { imageLoaderLimit: 2, loadTilesWithAjax: true },
             actions: ['open'],
             variants: { maxImageCacheCount: [200, 2000] }
+        },
+        // Most pages show a handful of images: N large pyramids, overridden with count (1, 2, 5).
+        'few-stacked': {
+            label: 'Large pyramids stacked on each other (count, default 2), 50 ms per tile: open, zoom, jump, pan',
+            layout: { type: 'stacked', count: 2 },
+            image: { size: 32768, tile: 256 },
+            server: { delay: 50 },
+            viewer: {},
+            actions: ['open', 'zoom', 'jump', 'pan'],
+            zoom: { factor: 8, at: [0.62, 0.4] },
+            jump: { factor: 8, at: [0.2, 0.75] }
+        },
+        'few-side': {
+            label: 'Large pyramids side by side in one row (count, default 2), 50 ms per tile: open, zoom, jump, pan',
+            layout: { type: 'grid', count: 2, cols: 'count' },
+            image: { size: 32768, tile: 256 },
+            server: { delay: 50 },
+            viewer: {},
+            actions: ['open', 'zoom', 'jump', 'pan'],
+            zoom: { factor: 8, at: [0.31, 0.4] },
+            jump: { factor: 8, at: [0.1, 0.5] }
         }
     };
 
@@ -84,6 +106,7 @@
             actions: base.actions.slice(),
             zoom: base.zoom || { factor: 4, at: [0.5, 0.5] },
             jump: base.jump || { factor: 4, at: [0.25, 0.75] },
+            pan: base.pan || { speed: 1, ms: 2000 },
             variants: base.variants || {}
         };
         for (const name of Object.keys(overrides || {})) {
@@ -101,6 +124,9 @@
             } else {
                 s.viewer[name] = parseValue(value);
             }
+        }
+        if (s.layout.cols === 'count') {
+            s.layout.cols = s.layout.count;
         }
         return s;
     }

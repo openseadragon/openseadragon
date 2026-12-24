@@ -106,18 +106,26 @@ npm run bench -- --scenarios stacked-20 --set count=40,size=4096,delay=120,worke
 --compare-to <build>     build the ratios are computed against (default: baseline)
 --summarize <file.json>  rebuild the tables of an earlier run, e.g. with another --compare-to
 --variants "k=a|b;k2=c"  cartesian product of axes; cpu=<rate> is applied by the runner (Chrome CPU
-                         throttling, e.g. cpu=1|4), which slows the main thread the frame-paced loader depends on
+                         throttling, e.g. cpu=1|4), which slows the main thread the frame-paced loader depends on;
+                         screen=xga|fhd|fhd2|uhd|<W>x<H>@<dpr> (viewer size and devicePixelRatio) and
+                         net=lan|wan|slow (Chrome network emulation, overrides --throttle) are applied by it too
 --set k=v,k2=v2          fixed overrides
 --repeat <n>             default 3; repetitions run on the outside, so drift spreads over all combinations
 --remote <host>          use a server already running there (page on :8100)
 --h3 <url>               HTTP/3 origin; required for --origins h3 unless --remote
 --throttle rtt,downKbps  Chrome network emulation on top of the server's own delays
+--host-alias <name>      reach the local server as <name> (mapped to 127.0.0.1 in Chrome), so OpenSeadragon applies
+                         its remote limits instead of the loopback ones
+--resume <file.jsonl>    every run is appended to a JSONL log as it finishes; resume skips the runs logged there
+--fps <n>                pace requestAnimationFrame to n Hz (default 60; 0 = the browser's own vsync, which drops to
+                         about 10 Hz on some machines when the display sleeps, headless too)
 --timeout <ms>           hard limit per run (default 180000)
 --headful                watch it
 ```
 
 Every run uses a fresh browser context, so no connections or cache carry over, with the HTTP cache
-disabled and a 1024×768 viewer.
+disabled and a 1024×768 viewer unless `screen` says otherwise. Large screens need a larger
+`maxImageCacheCount`: one 1920×1080@2 view needs about 341 tiles per image, more than the default 200.
 
 The summary shows the median with [min-max] over the repetitions. Groups whose runs spread more than 1.5×
 on open, jump or tile requests (and, for times, by more than 1 s) are flagged as unstable, and their individual runs are listed, because a

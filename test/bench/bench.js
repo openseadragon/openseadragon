@@ -5,7 +5,8 @@
     'use strict';
 
     // Query parameters that are not scenario overrides.
-    const RESERVED = ['scenario', 'build', 'origin', 'run', 'timeout', 'idle', 'timeline'];
+    // vw, vh: viewer size in CSS pixels (the runner sets the window and devicePixelRatio to match).
+    const RESERVED = ['scenario', 'build', 'origin', 'run', 'timeout', 'idle', 'timeline', 'vw', 'vh'];
     const HARD_TIMEOUT_MS = 180000;
 
     const statusEl = document.getElementById('status');
@@ -70,6 +71,11 @@
             }
         }
         const s = BenchScenarios.resolve(scenarioKey, overrides);
+        const viewerEl = document.getElementById('viewer');
+        if (Number(q.get('vw')) > 0 && Number(q.get('vh')) > 0) {
+            viewerEl.style.width = Number(q.get('vw')) + 'px';
+            viewerEl.style.height = Number(q.get('vh')) + 'px';
+        }
         const hardTimeout = Number(q.get('timeout')) || HARD_TIMEOUT_MS;
         const viewerTimeout = s.viewer.timeout || 30000;
         // A run with failing tiles never becomes fully loaded; it ends once nothing has happened for longer than
@@ -110,6 +116,8 @@
         const m = {
             tilesLoaded: 0,
             tilesFailed: 0,
+            firstTileAt: 0,
+            jobsAdded: 0,
             failReasons: {},
             lastProgress: 0,
             updates: [],
@@ -150,6 +158,9 @@
         };
         viewer.addHandler('tile-loaded', () => {
             m.tilesLoaded++;
+            if (!m.firstTileAt) {
+                m.firstTileAt = performance.now();
+            }
             noteProgress();
         });
         viewer.addHandler('tile-load-failed', event => {
@@ -220,14 +231,14 @@
         // wanted tiles, nothing started) from a slow network (slots full).
         const timeline = [];
         let timelineTimer = null;
-        let jobsAdded = 0;
+        // Tile requests started, counted at the loader: the pan phase compares them with tiles loaded.
+        const loader = viewer.imageLoader;
+        const originalAddJob = loader.addJob;
+        loader.addJob = function () {
+            m.jobsAdded++;
+            return originalAddJob.apply(this, arguments);
+        };
         if (q.get('timeline')) {
-            const loader = viewer.imageLoader;
-            const originalAddJob = loader.addJob;
-            loader.addJob = function () {
-                jobsAdded++;
-                return originalAddJob.apply(this, arguments);
-            };
             timelineTimer = setInterval(() => {
                 const items = [];
                 for (let i = 0; i < world.getItemCount(); i++) {
@@ -240,7 +251,7 @@
                 timeline.push({
                     t: Math.round(performance.now() - t0),
                     loaded: m.tilesLoaded,
-                    added: jobsAdded,
+                    added: m.jobsAdded,
                     inFlight: scheduler && scheduler.inFlightFor ? scheduler.inFlightFor(schedulerOrigin) : null,
                     budget: scheduler && scheduler.budgetFor ? scheduler.budgetFor(schedulerOrigin) : null,
                     jip: loader.jobsInProgress,
@@ -333,6 +344,48 @@
             actions.jump = await phase('jump', started, false);
         }
 
+        if (s.actions.indexOf('pan') !== -1 && actions.open.ok && Object.keys(actions).every(k => actions[k].ok)) {
+            // A steady drag, moved without springs every frame: what matters is how much of the view stays
+            // loaded while it moves, and how long the rest takes once it stops.
+            const loadedBefore = m.tilesLoaded;
+            const jobsBefore = m.jobsAdded;
+            let samples = 0;
+            let loadedSamples = 0;
+            const sampler = setInterval(() => {
+                samples++;
+                if (!anyItemLoading()) {
+                    loadedSamples++;
+                }
+            }, 100);
+            const panStart = performance.now();
+            await new Promise(resolve => {
+                let last = panStart;
+                const step = now => {
+                    const elapsed = Math.min(now, panStart + s.pan.ms) - last;
+                    last = now;
+                    const width = viewer.viewport.getBounds(true).width;
+                    viewer.viewport.panBy(new OpenSeadragon.Point(width * s.pan.speed * elapsed / 1000, 0), true);
+                    if (now - panStart < s.pan.ms) {
+                        requestAnimationFrame(step);
+                    } else {
+                        resolve();
+                    }
+                };
+                requestAnimationFrame(step);
+            });
+            clearInterval(sampler);
+            const stopped = performance.now();
+            m.animating = false;
+            m.animationFinishedFrame = m.frames;
+            const pan = await phase('pan', stopped, false);
+            pan.motionMs = stopped - panStart;
+            pan.loadedShareDuringMotion = samples ? loadedSamples / samples : null;
+            // Started during the drag and after it, vs loaded in the same time: the excess was wasted or aborted.
+            pan.tilesRequested = m.jobsAdded - jobsBefore;
+            pan.tilesLoadedTotal = m.tilesLoaded - loadedBefore;
+            actions.pan = pan;
+        }
+
         if (timelineTimer) {
             clearInterval(timelineTimer);
         }
@@ -358,6 +411,7 @@
             run: runId,
             overrides: overrides,
             layout: s.layout,
+            screen: { width: viewerEl.clientWidth, height: viewerEl.clientHeight, dpr: window.devicePixelRatio },
             image: s.image,
             serverConfig: s.server,
             viewerOptions: viewerOptionsReported,
@@ -366,6 +420,10 @@
             zoomMs: actions.zoom ? actions.zoom.ms : null,
             zoomAfterArrivalMs: actions.zoom && actions.zoom.ok ? actions.zoom.afterArrivalMs : null,
             jumpMs: actions.jump ? actions.jump.ms : null,
+            panAfterMs: actions.pan && actions.pan.ok ? actions.pan.ms : null,
+            panLoadedShare: actions.pan ? actions.pan.loadedShareDuringMotion : null,
+            panRequests: actions.pan ? actions.pan.tilesRequested : null,
+            firstTileMs: m.firstTileAt ? m.firstTileAt - t0 : null,
             frameMs: stats(m.frameIntervals),
             settledMs: m.lastProgress - t0,
             maxGapMs: m.maxGapMs,

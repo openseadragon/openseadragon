@@ -1653,7 +1653,9 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
             this._destinationPending = 0;
             this._destinationKnown = true;
             this._needsDraw = false;
-            return this._fullyLoaded;
+            // Nothing to draw needs no tiles. Keeping the last flag would leave an image that left the view while
+            // loading "not fully loaded" for good.
+            return true;
         }
 
         this._loadPlan = this._planLoad(currentTime, false);

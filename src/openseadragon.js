@@ -339,7 +339,7 @@
   *     `'auto'` detects HTTP/1.1 from an `http://` origin, otherwise uses the Performance API (same-origin, or
   *     cross-origin with `Timing-Allow-Origin`), and treats an undetected `https://` origin as HTTP/2.
   *     HTTP/1.1 gets 8 requests, two more than the browser's six connections, so a freed connection is
-  *     refilled from the browser's queue at once; HTTP/2 and HTTP/3 get 24. A loopback origin (`localhost`,
+  *     refilled from the browser's queue at once; HTTP/2 and HTTP/3 get 48. A loopback origin (`localhost`,
   *     `127.0.0.0/8`, `[::1]`) gets 12 requests over HTTP/1.1 and 64 otherwise: with fast local tiles, the
   *     time a slot waits for the main thread costs more than the cap saves. The budget is shared by all
   *     viewers on an origin; an image's origin is taken from its first tile URL. See also {@link OpenSeadragon.Options.tileLoadBudget}.

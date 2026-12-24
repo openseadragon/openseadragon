@@ -36,16 +36,18 @@
 
 // Concurrent requests per origin, by wire protocol. HTTP/1.1 books two over the browser's six connections: those
 // wait in the browser's queue and start the moment a connection frees, without waiting for the main thread.
+// Multiplexed streams share the link and tend to finish together; the server time and round trip before the next
+// ones arrive leave the link idle unless enough are in flight to cover it.
 const BASE_LIMITS = {
     'http/1.1': 8,
     'http/1.0': 8,
-    h2: 24,
-    h2c: 24,
-    h3: 24
+    h2: 48,
+    h2c: 48,
+    h3: 48
 };
 // An https:// origin whose protocol could not be detected; usually HTTP/2 or later. Guessing HTTP/2 costs an
 // HTTP/1.1 server little (the extra requests queue in the browser), guessing lower costs an HTTP/2 one a lot.
-const UNKNOWN_HTTPS_LIMIT = 24;
+const UNKNOWN_HTTPS_LIMIT = 48;
 const FALLBACK_LIMIT = 6;
 // A loopback origin (localhost, 127.0.0.0/8, [::1]) has no shared link to protect. A slot freed by the network
 // stays idle until the main thread handles the completion, which with fast tiles costs more than the cap saves:

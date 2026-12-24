@@ -17,9 +17,32 @@ const Scenarios = require('./scenarios');
 
 const BENCH_DIR = __dirname;
 // Variant keys the runner applies itself instead of passing them to the page:
-//   cpu  Chrome CPU throttling rate (1 = none, 4 = four times slower), which also lowers the frame rate the
-//        frame-paced loader depends on
-const RUNNER_KEYS = ['cpu'];
+//   cpu     Chrome CPU throttling rate (1 = none, 4 = four times slower), which also lowers the frame rate the
+//           frame-paced loader depends on
+//   screen  viewer size and devicePixelRatio, a SCREENS preset or <width>x<height>@<dpr>
+//   net     emulated network, a NETS preset (overrides --throttle)
+const RUNNER_KEYS = ['cpu', 'screen', 'net'];
+// The viewer fills the window; device pixels are width x dpr by height x dpr.
+const SCREENS = {
+    xga: [1024, 768, 1],
+    fhd: [1920, 1080, 1],
+    fhd2: [1920, 1080, 2],
+    uhd: [3840, 2160, 1]
+};
+// Chrome DevTools throttling: latency added to every request (ms) and a shared download rate (Kbps). It delays
+// whole requests rather than modelling a link, so treat it as a trend, not a measurement of a real network.
+const NETS = {
+    lan: null,
+    wan: { rtt: 40, down: 100000 },
+    slow: { rtt: 150, down: 20000 }
+};
+
+function parseScreen(value) {
+    const preset = SCREENS[value];
+    const m = preset ? null : /^(\d+)x(\d+)(?:@([\d.]+))?$/.exec(value || '');
+    const [width, height, dpr] = preset || (m ? [Number(m[1]), Number(m[2]), Number(m[3] || 1)] : [1024, 768, 1]);
+    return { width, height, dpr };
+}
 // A group whose runs spread more than this (max / min) on a key metric is flagged as unstable.
 const UNSTABLE_SPREAD = 1.5;
 // Time metrics also need this absolute spread (max - min, ms): a 1.5x spread on a 500 ms open is noise.
@@ -45,6 +68,12 @@ function usage() {
   --h3 <url>               HTTP/3 origin (e.g. https://localhost:8443, the Caddy front); enables origin h3
   --h3-cert <file>         certificate the h3 origin presents, for Chrome's SPKI allow-list (local Caddy)
   --throttle rtt,downKbps  emulate a network on top (Chrome DevTools throttling)
+                           variants screen=<${Object.keys(SCREENS).join('|')}|WxH@dpr> and net=<${Object.keys(NETS).join('|')}>
+                           are applied by the runner too
+  --host-alias <name>      reach the local server as <name> (mapped to 127.0.0.1 in Chrome), so OpenSeadragon
+                           does not treat the tile origins as loopback and applies its remote limits
+  --resume <file.jsonl>    skip the runs a previous invocation already logged there, and append to it
+  --fps <n>                pace requestAnimationFrame to n Hz (default 60; 0 = the browser's own vsync)
   --timeout <ms>           hard limit per run (default: 180000)
   --headful                show the browser
   --timeline               sample loader/scheduler state every 100 ms; kept only for runs slower than 2x
@@ -74,6 +103,9 @@ function parseArgs(argv) {
         h3: null,
         h3Cert: null,
         throttle: null,
+        hostAlias: null,
+        resume: null,
+        fps: 60,
         timeout: 180000,
         headful: false,
         timeline: false,
@@ -124,6 +156,9 @@ function parseArgs(argv) {
                 opts.throttle = { rtt, down };
                 break;
             }
+            case '--host-alias': opts.hostAlias = next(); break;
+            case '--resume': opts.resume = path.resolve(next()); break;
+            case '--fps': opts.fps = Number(next()); break;
             case '--timeout': opts.timeout = Number(next()); break;
             case '--headful': opts.headful = true; break;
             case '--timeline': opts.timeline = true; break;
@@ -211,6 +246,11 @@ async function runOne(browser, pageBase, combo, opts) {
     const runId = 'r' + Date.now().toString(36) + '-' + (++runCounter);
     const pageVariant = Object.assign({}, opts.set, combo.variant);
     const cpu = Number(pageVariant.cpu) || 1;
+    const screen = parseScreen(pageVariant.screen);
+    if (pageVariant.net && !(pageVariant.net in NETS)) {
+        throw new Error('Unknown net ' + pageVariant.net + ' (known: ' + Object.keys(NETS).join(', ') + ')');
+    }
+    const throttle = pageVariant.net ? NETS[pageVariant.net] : opts.throttle;
     for (const k of RUNNER_KEYS) {
         delete pageVariant[k];
     }
@@ -219,6 +259,8 @@ async function runOne(browser, pageBase, combo, opts) {
         build: combo.build,
         origin: combo.origin,
         run: runId,
+        vw: String(screen.width),
+        vh: String(screen.height),
         timeout: String(opts.timeout)
     }, opts.timeline ? { timeline: '1' } : {}));
     const url = pageBase + '/bench/bench.html?' + params.toString();
@@ -228,20 +270,24 @@ async function runOne(browser, pageBase, combo, opts) {
     const pageErrors = [];
     page.on('pageerror', err => pageErrors.push(String(err.message || err)));
     try {
-        await page.setViewport({ width: 1100, height: 1000, deviceScaleFactor: 1 });
+        // Room for the help text above the viewer.
+        await page.setViewport({ width: screen.width + 40, height: screen.height + 160, deviceScaleFactor: screen.dpr });
         await page.setCacheEnabled(false);
+        if (opts.fps > 0) {
+            await page.evaluateOnNewDocument(paceAnimationFrames, opts.fps);
+        }
         if (cpu > 1) {
             const cdp = await page.createCDPSession();
             await cdp.send('Emulation.setCPUThrottlingRate', { rate: cpu });
         }
-        if (opts.throttle) {
+        if (throttle) {
             const cdp = await page.createCDPSession();
             await cdp.send('Network.enable');
             await cdp.send('Network.emulateNetworkConditions', {
                 offline: false,
-                latency: opts.throttle.rtt,
-                downloadThroughput: opts.throttle.down * 1024 / 8,
-                uploadThroughput: opts.throttle.down * 1024 / 8
+                latency: throttle.rtt,
+                downloadThroughput: throttle.down * 1024 / 8,
+                uploadThroughput: throttle.down * 1024 / 8
             });
         }
         let profiler = null;
@@ -277,6 +323,54 @@ async function runOne(browser, pageBase, combo, opts) {
     }
 }
 
+// Runs in the page before any script. Chrome is launched without its frame-rate limit, because its vsync source
+// slows to about 10 Hz when the display sleeps (headless too), which would throttle every frame-paced loader.
+// This paces callbacks to a fixed rate instead, the same for every build and independent of the display.
+function paceAnimationFrames(fps) {
+    const native = window.requestAnimationFrame.bind(window);
+    const cancelNative = window.cancelAnimationFrame.bind(window);
+    const interval = 1000 / fps;
+    let queue = new Map();
+    let nextId = 1;
+    let nextFrameAt = 0;
+    let nativeId = 0;
+    const tick = now => {
+        nativeId = 0;
+        if (now < nextFrameAt) {
+            nativeId = native(tick);
+            return;
+        }
+        // Keep to the grid while on time; after a long frame, start a new grid instead of bursting to catch up.
+        nextFrameAt = Math.max(nextFrameAt + interval, now + interval / 2);
+        const due = queue;
+        queue = new Map();
+        for (const callback of due.values()) {
+            try {
+                callback(now);
+            } catch (e) {
+                setTimeout(() => {
+                    throw e;
+                });
+            }
+        }
+    };
+    window.requestAnimationFrame = callback => {
+        const id = nextId++;
+        queue.set(id, callback);
+        if (!nativeId) {
+            nativeId = native(tick);
+        }
+        return id;
+    };
+    window.cancelAnimationFrame = id => {
+        queue.delete(id);
+        if (!queue.size && nativeId) {
+            cancelNative(nativeId);
+            nativeId = 0;
+        }
+    };
+}
+
 // Self time per function of a CDP CPU profile, in ms, largest first: [ms, 'name file:line'].
 function profileTop(profile, count) {
     const self = new Map();
@@ -300,6 +394,10 @@ const METRICS = [
     ['zoom ms', r => r.zoomMs],
     ['after arrival ms', r => r.zoomAfterArrivalMs],
     ['jump ms', r => r.jumpMs],
+    ['pan after ms', r => r.panAfterMs],
+    ['pan loaded share', r => r.panLoadedShare],
+    ['pan reqs', r => r.panRequests],
+    ['first tile ms', r => r.firstTileMs],
     ['failed', r => r.tilesFailed],
     ['tile reqs', r => r.server && r.server.tiles],
     ['update ms', r => r.updateMs && r.updateMs.mean],
@@ -308,7 +406,7 @@ const METRICS = [
     ['frame ms', r => r.frameMs && r.frameMs.mean]
 ];
 // Metrics compared with the baseline build.
-const RATIO_METRICS = ['open ms', 'after arrival ms', 'jump ms', 'failed', 'tile reqs'];
+const RATIO_METRICS = ['open ms', 'after arrival ms', 'jump ms', 'pan after ms', 'first tile ms', 'failed', 'tile reqs'];
 // Metrics whose spread marks a group as unstable.
 const SPREAD_METRICS = ['open ms', 'jump ms', 'tile reqs'];
 
@@ -425,14 +523,15 @@ function markdown(rows, meta) {
 
 function printTable(rows) {
     const cols = [['scenario', 13], ['origin', 7], ['build', 9], ['variant', 40], ['ok', 4], ['open', 7], ['after', 6],
-        ['jump', 6], ['failed', 6], ['tiles [min-max]', 16], ['upd ms', 7], ['frame', 6], ['vs base', 30], ['!', 3]];
+        ['jump', 6], ['pan', 6], ['1st', 5], ['failed', 6], ['tiles [min-max]', 16], ['upd ms', 7], ['frame', 6], ['vs base', 30], ['!', 3]];
     console.log(cols.map(([n, w]) => n.padEnd(w)).join(' '));
     for (const r of rows) {
-        const vs = r.ratio ? ['open ms', 'jump ms', 'failed', 'tile reqs'].filter(n => r.ratio[n] !== null)
+        const vs = r.ratio ? ['open ms', 'jump ms', 'pan after ms', 'failed', 'tile reqs'].filter(n => r.ratio[n] !== null)
             .map(n => n.split(' ')[0] + ' x' + r.ratio[n].toFixed(2)).join(' ') : '';
         const tiles = fmt(r.median['tile reqs'], 0) + ' [' + fmt(r.min['tile reqs'], 0) + '-' + fmt(r.max['tile reqs'], 0) + ']';
         const cells = [r.scenario, r.origin, r.build, r.variant, r.ok + '/' + r.n, fmt(r.median['open ms']),
-            fmt(r.median['after arrival ms']), fmt(r.median['jump ms']), fmt(r.median.failed, 0), tiles,
+            fmt(r.median['after arrival ms']), fmt(r.median['jump ms']), fmt(r.median['pan after ms']),
+            fmt(r.median['first tile ms']), fmt(r.median.failed, 0), tiles,
             fmt(r.median['update ms']), fmt(r.median['frame ms'], 1), vs, r.unstable.length ? '!' : ''];
         console.log(cells.map((c, i) => String(c).slice(0, cols[i][1]).padEnd(cols[i][1])).join(' '));
     }
@@ -515,12 +614,18 @@ async function main() {
             extraOrigins: opts.h3 ? { h3: opts.h3 } : {},
             quiet: true
         });
-        pageBase = opts.page || 'http://localhost:' + server.ports.page;
+        pageBase = opts.page || 'http://' + (opts.hostAlias || 'localhost') + ':' + server.ports.page;
         spki = server.spki;
     }
 
     const args = ['--ignore-certificate-errors', '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'];
+    if (opts.fps > 0) {
+        args.push('--disable-frame-rate-limit');
+    }
+    if (opts.hostAlias) {
+        args.push('--host-resolver-rules=MAP ' + opts.hostAlias + ' 127.0.0.1');
+    }
     if (opts.origins.indexOf('h3') !== -1) {
         const h3 = new URL(opts.h3 || 'https://' + opts.remote + ':8443');
         args.push('--enable-quic', '--origin-to-force-quic-on=' + h3.hostname + ':' + (h3.port || 443));
@@ -550,16 +655,34 @@ async function main() {
     console.log('Bench: ' + combos.length + ' combinations x ' + opts.repeat + ' = ' + total + ' runs on ' +
         meta.browser + ' via ' + pageBase);
 
+    // Every run is appended to a JSONL log as it finishes, so an interrupted bench keeps what it measured and
+    // --resume can continue it.
     const results = [];
-    let done = 0;
+    const logged = new Map();
+    const comboKey = c => JSON.stringify([c.scenario, c.build, c.origin, c.variant]);
+    if (opts.resume && fs.existsSync(opts.resume)) {
+        for (const line of fs.readFileSync(opts.resume, 'utf8').split('\n').filter(Boolean)) {
+            const r = JSON.parse(line);
+            results.push(r);
+            logged.set(comboKey(r.combo), (logged.get(comboKey(r.combo)) || 0) + 1);
+        }
+        console.log('Resuming: ' + results.length + ' runs already in ' + opts.resume);
+    }
+    fs.mkdirSync(opts.out, { recursive: true });
+    const logFile = opts.resume || path.join(opts.out, 'bench-' + meta.date.replace(/[:.]/g, '-') + '.jsonl');
+    let done = results.length;
     const started = Date.now();
     try {
         // Repetitions on the outside, so drift (thermal, background load) spreads over every combination.
         for (let rep = 0; rep < opts.repeat; rep++) {
             for (const combo of combos) {
+                if ((logged.get(comboKey(combo)) || 0) > rep) {
+                    continue;
+                }
                 const r = await runOne(browser, pageBase, combo, opts);
                 r.repeat = rep;
                 results.push(r);
+                fs.appendFileSync(logFile, JSON.stringify(r) + '\n');
                 done++;
                 const status = r.error ? 'ERROR ' + r.error :
                     'open ' + fmt(r.openMs) + (r.zoomMs !== null && r.zoomMs !== undefined ? ' zoom ' + fmt(r.zoomMs) : '') +

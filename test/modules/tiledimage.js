@@ -954,6 +954,23 @@
         }]);
     });
 
+    QUnit.test('an image that leaves the view while loading becomes fully loaded', function(assert) {
+        const done = assert.async();
+        viewer.addHandler('open', function openHandler() {
+            viewer.removeHandler('open', openHandler);
+            const image = viewer.world.getItemAt(0);
+            // Tiles were missing when the image left the view: nothing on screen needs them any more.
+            image._setFullyLoaded(false);
+            image.addHandler('fully-loaded-change', function handler(event) {
+                image.removeHandler('fully-loaded-change', handler);
+                assert.equal(event.fullyLoaded, true, 'An image with nothing to draw is fully loaded.');
+                done();
+            });
+            viewer.viewport.panTo(new OpenSeadragon.Point(100, 100), true);
+        });
+        viewer.open('/test/data/tall.dzi');
+    });
+
     QUnit.test('_visitTiles matches Rect.intersection for every candidate tile', function(assert) {
         const done = assert.async();
 
