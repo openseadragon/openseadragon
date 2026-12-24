@@ -1864,6 +1864,10 @@ declare namespace OpenSeadragon {
             tileSources: TileSourceSpecifier | TileSourceSpecifier[],
             initialPage?: number,
         ): Viewer;
+        openAsync(
+            tileSources: TileSourceSpecifier | TileSourceSpecifier[],
+            initialPage?: number,
+        ): Promise<TiledImage[]>;
         removeOverlay(overlay: Element | string): Viewer;
         removeReferenceStrip(): void;
         requestDrawer(
