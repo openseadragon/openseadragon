@@ -14,6 +14,8 @@ expectType<OpenSeadragon.Viewer>(viewer.setCooperativeGestures(true));
 expectType<OpenSeadragon.Viewer>(OpenSeadragon({ id: "viewer", buttonColors: { icon: "#000" } }));
 expectType<OpenSeadragon.Viewer>(viewer.setButtonColors({ background: "#fff" }));
 expectError(viewer.setButtonColors({ icon: 1 }));
+expectType<OpenSeadragon.Viewer>(OpenSeadragon({ id: "viewer", serverProtocol: "auto", tileLoadBudget: "adaptive" }));
+expectError(OpenSeadragon({ id: "viewer", tileLoadBudget: "dynamic" }));
 expectType<OpenSeadragon.Viewer>(OpenSeadragon({ id: "viewer", navImages: { home: { REST: "home_rest.png", GROUP: "home_grouphover.png", HOVER: "home_hover.png", DOWN: "home_pressed.png" } } }));
 viewer.destroy();
 
@@ -267,6 +269,11 @@ expectType<number>(spring.current.value);
 spring.springTo(1);
 spring.update();
 expectType<boolean>(spring.isAtTargetValue());
+
+// ImageLoader
+const imageLoader = new OpenSeadragon.ImageLoader({ jobLimit: 4 });
+imageLoader.clear();
+imageLoader.clear(true);
 
 // Mat3
 const mat = OpenSeadragon.Mat3.makeIdentity();

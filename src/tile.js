@@ -203,6 +203,20 @@ $.Tile = function(level, x, y, bounds, exists, url, context2D, loadWithAjax, aja
      * @memberof OpenSeadragon.Tile#
      */
     this.visibility = null;
+    /**
+     * Whether this tile lies in the area the viewport is animating towards.
+     * @member {Boolean} inLoadArea
+     * @memberof OpenSeadragon.Tile#
+     * @private
+     */
+    this.inLoadArea = true;
+    /**
+     * When this tile has to be requested to arrive in time, see TiledImage#_planLoad.
+     * @member {Number} loadDeadline
+     * @memberof OpenSeadragon.Tile#
+     * @private
+     */
+    this.loadDeadline = 0;
 
     /**
      * The transparency indicator of this tile.

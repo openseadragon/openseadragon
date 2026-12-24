@@ -639,6 +639,8 @@ $.Viewer = function( options ) {
             loadTilesWithAjax: this.loadTilesWithAjax,
             ajaxHeaders:       this.ajaxHeaders,
             ajaxWithCredentials: this.ajaxWithCredentials,
+            serverProtocol:    this.serverProtocol,
+            tileLoadBudget:    this.tileLoadBudget,
         });
 
         this.navigator.addOnceHandler('drawer-error', (event) => {
@@ -2094,6 +2096,8 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                 wrapHorizontal: this.wrapHorizontal,
                 wrapVertical: this.wrapVertical,
                 maxTilesPerFrame: this.maxTilesPerFrame,
+                serverProtocol: this.serverProtocol,
+                tileLoadBudget: this.tileLoadBudget,
                 loadDestinationTilesOnAnimation: this.loadDestinationTilesOnAnimation,
                 immediateRender: this.immediateRender,
                 blendTime: this.blendTime,
@@ -2112,9 +2116,11 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                 originalDataType: options.originalDataType
             });
 
-            options.success({
-                item: tiledImage
-            });
+            if (options.success) {
+                options.success({
+                    item: tiledImage
+                });
+            }
             return tiledImage;
         }).catch(e => {
             if (options.error) {
@@ -4561,6 +4567,9 @@ function updateOnce( viewer ) {
     let animated = viewer.world.update(viewportChange) || viewportChange;
     // Whether the set of wanted tiles could have moved, so that queued jobs might be stale.
     const tileSelectionChanged = viewer.world.tileSelectionChanged() || viewportChange;
+
+    // After world.update() has built the wish lists; not in the drawWorld() branch, which a quiet world skips.
+    $.tileLoadScheduler.pump();
 
     if (viewportChange) {
         /**

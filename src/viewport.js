@@ -34,6 +34,9 @@
 
 (function( $ ){
 
+// See Viewport#_isRetargeting().
+const RETARGET_QUIET_MS = 200;
+
 
 /**
  * @class Viewport
@@ -149,6 +152,10 @@ $.Viewport = function( options ) {
     this._oldDegrees = this.degreesSpring.current.value;
 
     this._sizeChanged = false;
+
+    // See _isRetargeting().
+    this._seenRetarget = -Infinity;
+    this._retargetGap = Infinity;
 
     this._setContentBounds(new $.Rect(0, 0, 1, 1), 1);
 
@@ -443,6 +450,79 @@ $.Viewport.prototype = {
         bounds.width += (this._margins.left + this._margins.right) / factor;
         bounds.height += (this._margins.top + this._margins.bottom) / factor;
         return bounds;
+    },
+
+    /**
+     * {@link OpenSeadragon.Viewport#getBoundsWithMargins}(true) as it will be at the given time, if the
+     * targets do not change meanwhile. A rotation pivot is not modelled.
+     * @function
+     * @private
+     * @param {Number} time timestamp in milliseconds, see {@link OpenSeadragon.now}
+     * @returns {{bounds: OpenSeadragon.Rect, zoom: Number, degrees: Number, center: OpenSeadragon.Point}}
+     *   bounds include margins and rotation, in viewport coordinates
+     */
+    _predictAt: function(time) {
+        const zoomNow = this.zoomSpring.current.value;
+        const zoom = this.zoomSpring.valueAt(time);
+        const degrees = this.degreesSpring.valueAt(time);
+
+        let cx = this.centerSpringX.valueAt(time);
+        let cy = this.centerSpringY.valueAt(time);
+        if (this.zoomPoint) {
+            // (zoomPoint - center) * zoom is invariant, as in update().
+            const zp = this.zoomPoint;
+            const ratio = zoomNow / zoom;
+            cx = zp.x - (zp.x - this.centerSpringX.current.value) * ratio + (cx - this.centerSpringX.current.value);
+            cy = zp.y - (zp.y - this.centerSpringY.current.value) * ratio + (cy - this.centerSpringY.current.value);
+        }
+
+        const width = 1.0 / zoom;
+        const height = width / this.getAspectRatio();
+        const factor = this._containerInnerSize.x * zoom;
+        const bounds = new $.Rect(
+            cx - width / 2.0 - this._margins.left / factor,
+            cy - height / 2.0 - this._margins.top / factor,
+            width + (this._margins.left + this._margins.right) / factor,
+            height + (this._margins.top + this._margins.bottom) / factor
+        );
+        const center = new $.Point(cx, cy);
+        return {
+            bounds: bounds.rotate(-degrees, center),
+            zoom: zoom,
+            degrees: degrees,
+            center: center
+        };
+    },
+
+    /**
+     * @function
+     * @private
+     * @returns {Number} time at which the running animation ends, or 0 when the viewport is at rest
+     */
+    _animationEndTime: function() {
+        return $.Spring.animationEndTime([this.zoomSpring, this.centerSpringX, this.centerSpringY, this.degreesSpring]);
+    },
+
+    /**
+     * Whether the zoom or rotation target keeps changing in quick succession (wheel zoom burst, repeated
+     * clicks). Panning does not count.
+     * @function
+     * @private
+     * @param {Number} now
+     * @returns {Boolean}
+     */
+    _isRetargeting: function(now) {
+        return now - this._seenRetarget < RETARGET_QUIET_MS && this._retargetGap < 2 * RETARGET_QUIET_MS;
+    },
+
+    /**
+     * When the zoom or rotation was last given a new target.
+     * @function
+     * @private
+     * @returns {Number}
+     */
+    _lastRetargetTime: function() {
+        return Math.max(this.zoomSpring.start.time, this.degreesSpring.start.time);
     },
 
     /**
@@ -1172,6 +1252,12 @@ $.Viewport.prototype = {
         this._oldCenterY = this.centerSpringY.current.value;
         this._oldZoom    = this.zoomSpring.current.value;
         this._oldDegrees = this.degreesSpring.current.value;
+
+        const retarget = this._lastRetargetTime();
+        if (retarget !== this._seenRetarget) {
+            this._retargetGap = retarget - this._seenRetarget;
+            this._seenRetarget = retarget;
+        }
 
         const isAnimating = changed ||
                           !this.zoomSpring.isAtTargetValue() ||

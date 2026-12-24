@@ -324,10 +324,33 @@
   *     The number of degrees to rotate right or left when the rotate buttons or keyboard shortcuts are activated.
   *
   * @property {Number} [maxTilesPerFrame=1]
+  *     Deprecated, and only used when {@link OpenSeadragon.Options.serverProtocol} is `false`.
   *     The maximum number of tiles whose download is started per frame, per tiled image, during steady-state
   *     loading. After tiled image load and initial movement after a settled state, this allowance is temporarily
   *     boosted to ten times the configured value and then decays back over the following frames.
   *     The actual rate also depends on the browser, machine, and image-loader concurrency limit.
+  *
+  * @property {Boolean|String} [serverProtocol='auto']
+  *     What the tile server speaks: `'http/1.1'`, `'h2'` or `'h3'` (`'http/2'` and `'http/3'` are accepted
+  *     too), or `'auto'` (same as `true`) to detect it. A page-wide scheduler keeps as many tile requests in
+  *     flight per origin as the protocol can carry and starts the next one whenever one completes, so download
+  *     speed does not depend on frame rate. Set to `false` to start at most
+  *     {@link OpenSeadragon.Options.maxTilesPerFrame} downloads per frame instead.
+  *     `'auto'` detects HTTP/1.1 from an `http://` origin, otherwise uses the Performance API (same-origin, or
+  *     cross-origin with `Timing-Allow-Origin`), and treats an undetected `https://` origin as HTTP/2.
+  *     HTTP/1.1 gets 8 requests, two more than the browser's six connections, so a freed connection is
+  *     refilled from the browser's queue at once; HTTP/2 and HTTP/3 get 48. A loopback origin (`localhost`,
+  *     `127.0.0.0/8`, `[::1]`) gets 12 requests over HTTP/1.1 and 64 otherwise: with fast local tiles, the
+  *     time a slot waits for the main thread costs more than the cap saves. The budget is shared by all
+  *     viewers on an origin; an image's origin is taken from its first tile URL. See also {@link OpenSeadragon.Options.tileLoadBudget}.
+  *
+  * @property {String} [tileLoadBudget='fixed']
+  *     How the number of tile requests in flight per origin is chosen, when
+  *     {@link OpenSeadragon.Options.serverProtocol} is not `false`. `'fixed'` uses the figure for the
+  *     origin's protocol. `'adaptive'` (experimental) starts there and then follows the measured wait: it
+  *     lowers the budget when requests queue (a slow server or a thin link gets fewer requests rather than a
+  *     longer queue) and raises it while the origin keeps up, up to the protocol figure. An origin is adaptive
+  *     only if every image loading from it asks for it.
   *
   * @property {Number} [pixelsPerWheelLine=40]
   *     For pixel-resolution scrolling devices, the number of pixels equal to one scroll line.
@@ -374,8 +397,8 @@
   *     which occur when the image is dragged, zoomed or rotated.
   *
   * @property {Boolean} [loadDestinationTilesOnAnimation=true]
-  *    If true, tiles are loaded only at the destination of an animation.
-  *    If false, tiles are loaded along the animation path during the animation.
+  *    If true, tiles at the destination of an animation are loaded first; tiles along the path are loaded
+  *    only with spare capacity. If false, the current view and the destination are treated alike.
   * @property {Boolean} [cooperativeGestures=false]
   *     When true, prevents the viewer from trapping scroll/gesture on an embedded page
   *     (modelled on the cooperative gesture handling in Google Maps / Leaflet / MapTiler).
@@ -1441,6 +1464,8 @@ function OpenSeadragon( options ){
             minScrollDeltaTime:     50,
             rotationIncrement:      90,
             maxTilesPerFrame:       1,
+            serverProtocol:         'auto',
+            tileLoadBudget:         'fixed',
 
             //DEFAULT CONTROL SETTINGS
             showSequenceControl:     true,  //SEQUENCE

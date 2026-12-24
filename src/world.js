@@ -96,6 +96,10 @@ $.extend( $.World.prototype, $.EventSource.prototype, /** @lends OpenSeadragon.W
 
         this._needsDraw = true;
 
+        if (item.serverProtocol) {
+            $.tileLoadScheduler.register(item);
+            item._schedulerRegistered = true;
+        }
         item.addHandler('bounds-change', this._delegatedFigureSizes);
         item.addHandler('clip-change', this._delegatedFigureSizes);
 

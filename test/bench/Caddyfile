@@ -1,0 +1,14 @@
+# HTTP/3 front for a remote host with a real (ACME) certificate. Set BENCH_SITE=bench.example.org:8443 and
+# ACME_EMAIL, and make port 80 reachable for the HTTP challenge.
+{
+	email {$ACME_EMAIL}
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$BENCH_SITE} {
+	reverse_proxy {$BENCH_UPSTREAM:bench:8101} {
+		header_up X-Bench-Proto {http.request.proto}
+	}
+}

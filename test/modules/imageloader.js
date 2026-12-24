@@ -334,6 +334,40 @@
 
     // ----------
 
+    QUnit.test('A zero tileRetryDelay still retries after the failed attempt has been reported', function(assert) {
+        const done = assert.async();
+
+        const source = MockSeadragon.getTileSource();
+        source.downloadTileStart = function() {
+            throw new Error('always throws');
+        };
+        source.downloadTileAbort = function() {};
+
+        viewer = OpenSeadragon(OpenSeadragon.extend(true, {}, baseOptions, {
+            tileRetryMax: 2,
+            tileRetryDelay: 0
+        }));
+
+        const reported = [];
+        viewer.imageLoader.addJob({
+            src: 'test',
+            source: source,
+            loadWithAjax: false,
+            crossOriginPolicy: false,
+            ajaxWithCredentials: false,
+            abort: function() {},
+            callback: function(data, errorMsg, request, dataType, jobTries) {
+                reported.push(jobTries);
+                if (reported.length === 3) {
+                    assert.deepEqual(reported, [1, 2, 3], 'Each attempt is reported, in order, with its own try.');
+                    done();
+                }
+            }
+        });
+    });
+
+    // ----------
+
     QUnit.test('Retrying a job completes it once per attempt', function(assert) {
         const done = assert.async();
 

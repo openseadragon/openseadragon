@@ -206,7 +206,13 @@ $.ImageJob.prototype = {
             self.abort("Image load exceeded timeout (" + self.timeout + " ms)");
         }, this.timeout);
 
-        this.source.downloadTileStart(this);
+        // Fail now rather than hold the slot until the timeout.
+        try {
+            this.source.downloadTileStart(this);
+        } catch (e) {
+            $.console.error("[ImageJob] downloadTileStart threw:", e);
+            this.fail("[downloadTileStart] " + ((e && e.message) || e), null);
+        }
     },
 
     /**
@@ -374,7 +380,12 @@ $.BatchImageJob.prototype = {
             j.prepareForBatch();
         }
 
-        this.source.downloadTileBatchStart(this);
+        try {
+            this.source.downloadTileBatchStart(this);
+        } catch (e) {
+            $.console.error("[BatchImageJob] downloadTileBatchStart threw:", e);
+            this.fail("[downloadTileBatchStart] " + ((e && e.message) || e), null);
+        }
     },
 
     /**
@@ -525,6 +536,8 @@ $.ImageLoader.prototype = {
             newJob = new $.ImageJob(jobOptions);
         newJob._generation = this._generation;
 
+        _bookOrigin(newJob);
+
         const sourceWantsBatching = options.source && options.source.batchEnabled();
         if (sourceWantsBatching) {
             // Mark job as batched so completeJob knows not to decrement global counters
@@ -533,13 +546,7 @@ $.ImageLoader.prototype = {
             return false;
         }
 
-        if ( !this.jobLimit || this.jobsInProgress < this.jobLimit ) {
-            newJob.start();
-            this.jobsInProgress++;
-            return true;
-        }
-        this.jobQueue.push( newJob );
-        return false;
+        return _submitJob(this, newJob);
     },
 
     /**
@@ -609,12 +616,7 @@ $.ImageLoader.prototype = {
             // no abort here
         });
 
-        if ( !this.jobLimit || this.jobsInProgress < this.jobLimit ) {
-            batchJob.start();
-            this.jobsInProgress++;
-        } else {
-            this.jobQueue.push(batchJob);
-        }
+        _submitJob(this, batchJob);
     },
 
     /**
@@ -634,6 +636,11 @@ $.ImageLoader.prototype = {
     clear: function(cancelRetries) {
         for( let i = 0; i < this.jobQueue.length; i++ ) {
             const job = this.jobQueue[i];
+            // abort() never reaches completeJob()
+            _releaseOrigin(job);
+            if (job.jobs) {
+                job.jobs.forEach(_releaseOrigin);
+            }
             if ( typeof job.abort === "function" ) {
                 job.abort();
             }
@@ -650,6 +657,7 @@ $.ImageLoader.prototype = {
                 // "loading", so it is never re-selected for download.
                 for (let j = 0; j < bucket.jobs.length; j++) {
                     const job = bucket.jobs[j];
+                    _releaseOrigin(job);
                     if ( typeof job.abort === "function" ) {
                         job.abort();
                     }
@@ -670,7 +678,8 @@ $.ImageLoader.prototype = {
             // tells completeJob() not to queue a retry for them, which would undo the cancellation below.
             this._generation++;
             for (let i = 0; i < this._retryTimers.length; i++) {
-                clearTimeout(this._retryTimers[i]);
+                clearTimeout(this._retryTimers[i].timer);
+                _releaseOrigin(this._retryTimers[i].job);
             }
             // _pumpQueue() incremented jobsInProgress once per timer it scheduled, so give back exactly that
             // many slots - the jobs those timers would have started never ran.
@@ -700,6 +709,8 @@ function completeJob(loader, job, callback) {
     // BatchImageJob, never for its children, so deciding on the post-retry value would decrement it twice.
     const wasBatched = job.isBatched;
 
+    _releaseOrigin(job, job.data !== null && job.data !== undefined);
+
     // A job from an earlier generation belongs to a view that has been torn down (see clear()), so it is
     // allowed to finish, but not to queue more work.
     if (job.errorMsg && job.data === null && job.tries < 1 + loader.tileRetryMax &&
@@ -722,6 +733,9 @@ function completeJob(loader, job, callback) {
     if (callback) {
         callback(job.data, job.errorMsg, job.request, job.dataType, job.tries);
     }
+
+    // After the callback, so the tile is already marked loaded.
+    $.tileLoadScheduler.pump();
 }
 
 /**
@@ -736,6 +750,92 @@ function completeBatchJob(loader, job) {
     loader.jobsInProgress--;
     job.jobs.length = 0; // make sure items are detached
     _pumpQueue(loader);
+    $.tileLoadScheduler.pump();
+}
+
+/**
+ * Starts a job and books the slot it occupies.
+ * @method
+ * @private
+ * @param {OpenSeadragon.ImageLoader} loader
+ * @param {OpenSeadragon.ImageJob|BatchImageJob} job
+ * @param {Number} [delay] milliseconds to wait before starting; the slot is booked immediately
+ */
+function _startJob(loader, job, delay) {
+    _bookOrigin(job);
+    // Before start(): start() may complete the job synchronously.
+    loader.jobsInProgress++;
+    if (delay !== undefined) {
+        const pending = { job: job };
+        pending.timer = setTimeout(function () {
+            const index = loader._retryTimers.indexOf(pending);
+            if (index > -1) {
+                loader._retryTimers.splice(index, 1);
+            }
+            // The retry delay is not network latency.
+            if (job._originBooked) {
+                job._bookedAt = $.now();
+            }
+            job.start();
+        }, delay);
+        loader._retryTimers.push(pending);
+    } else {
+        job.start();
+    }
+}
+
+/**
+ * Starts a job right away if a slot is free, otherwise queues it behind jobLimit for _pumpQueue().
+ * @method
+ * @private
+ * @param {OpenSeadragon.ImageLoader} loader
+ * @param {OpenSeadragon.ImageJob|BatchImageJob} job
+ * @returns {Boolean} true if the job was started, false if queued
+ */
+function _submitJob(loader, job) {
+    if (loader.canAcceptNewJob()) {
+        _startJob(loader, job);
+        return true;
+    }
+    loader.jobQueue.push(job);
+    return false;
+}
+
+/**
+ * Books a slot on the job's origin with the page-wide scheduler. Idempotent.
+ * @method
+ * @private
+ * @param {OpenSeadragon.ImageJob|BatchImageJob} job
+ */
+function _bookOrigin(job) {
+    if (job._originBooked) {
+        return;
+    }
+    const image = job.tile && job.tile.tiledImage;
+    if (!image || !image.serverProtocol || !image._schedulerOrigin) {
+        return;
+    }
+    // The tile may lose its tiledImage before the request completes.
+    job._schedulerOrigin = image._schedulerOrigin;
+    job._originBooked = true;
+    job._bookedAt = $.now();
+    job._concurrency = $.tileLoadScheduler.noteStart(job._schedulerOrigin);
+}
+
+/**
+ * Releases the slot booked by _bookOrigin; must run however the job ends.
+ * @method
+ * @private
+ * @param {OpenSeadragon.ImageJob|BatchImageJob} job
+ * @param {Boolean} [completed] true when the job delivered data; only then is its wait a latency sample
+ */
+function _releaseOrigin(job, completed) {
+    if (!job || !job._originBooked) {
+        return;
+    }
+    job._originBooked = false;
+    $.tileLoadScheduler.noteFinish(job._schedulerOrigin, completed ? $.now() - job._bookedAt : undefined,
+        job._concurrency);
 }
 
 /**
@@ -746,24 +846,13 @@ function completeBatchJob(loader, job) {
  * @param {OpenSeadragon.ImageLoader} loader
  */
 function _pumpQueue(loader) {
-    if (loader.canAcceptNewJob() && loader.jobQueue.length > 0) {
-        let nextJob = loader.jobQueue.shift();
-        nextJob.start();
-        loader.jobsInProgress++;
+    while (loader.canAcceptNewJob() && loader.jobQueue.length > 0) {
+        _startJob(loader, loader.jobQueue.shift());
     }
 
     if (loader.tileRetryMax > 0 && loader.jobQueue.length === 0) {
         if (loader.canAcceptNewJob() && loader.failedTiles.length > 0) {
-            let nextJob = loader.failedTiles.shift();
-            const timer = setTimeout(function () {
-                const index = loader._retryTimers.indexOf(timer);
-                if (index > -1) {
-                    loader._retryTimers.splice(index, 1);
-                }
-                nextJob.start();
-            }, loader.tileRetryDelay);
-            loader._retryTimers.push(timer);
-            loader.jobsInProgress++;
+            _startJob(loader, loader.failedTiles.shift(), loader.tileRetryDelay);
         }
     }
 }

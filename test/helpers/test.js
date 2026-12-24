@@ -2,6 +2,15 @@
 
 (function () {
 
+    // The tile load scheduler is page-wide: slots booked by one test's viewer (info requests, tiles in flight)
+    // would otherwise throttle every test after it on the same origin.
+    QUnit.hooks.afterEach(function () {
+        const $osd = window.OpenSeadragon;
+        if ($osd && $osd.tileLoadScheduler) {
+            $osd.tileLoadScheduler.reset();
+        }
+    });
+
     // ----------
     window.Util = {
         // ----------

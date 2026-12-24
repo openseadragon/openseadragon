@@ -1696,6 +1696,26 @@
             });
         }
 
+        /**
+         * Taint test for the first canvas tile of each TiledImage only: the test forces a GPU readback, and
+         * all tiles of an image share one source and crossOriginPolicy. A later tainted canvas still fails
+         * in texImage2D().
+         * @private
+         * @param {OpenSeadragon.TiledImage} tiledImage
+         * @param {HTMLCanvasElement|OffscreenCanvas} canvas
+         * @returns {Boolean}
+         */
+        _isFirstCanvasTainted(tiledImage, canvas) {
+            if (!this._taintCheckedImages) {
+                this._taintCheckedImages = new WeakSet();
+            }
+            if (this._taintCheckedImages.has(tiledImage)) {
+                return false;
+            }
+            this._taintCheckedImages.add(tiledImage);
+            return $.isCanvasTainted(canvas);
+        }
+
         internalCacheCreate(cache, tile) {
             const tiledImage = tile.tiledImage;
             const gl = this._glContext ? this._glContext.getContext() : null;
@@ -1719,7 +1739,7 @@
             }
 
             if (!tiledImage.getIssue('webgl')) {
-                if (isCanvas && $.isCanvasTainted(data)){
+                if (isCanvas && this._isFirstCanvasTainted(tiledImage, data)){
                     tiledImage.setIssue('webgl', 'WebGL cannot be used to draw this TiledImage because it has tainted data. Does crossOriginPolicy need to be set?');
                     this._raiseDrawerErrorEvent(tiledImage, this._canvasFallbackAllowed ?
                         'Tainted data cannot be used by the WebGLDrawer. Falling back to CanvasDrawer for this TiledImage.' :

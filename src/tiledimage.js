@@ -230,9 +230,41 @@ $.TiledImage = function( options ) {
         compositeOperation:                $.DEFAULT_SETTINGS.compositeOperation,
         subPixelRoundingForTransparency:   $.DEFAULT_SETTINGS.subPixelRoundingForTransparency,
         maxTilesPerFrame:                  $.DEFAULT_SETTINGS.maxTilesPerFrame,
+        serverProtocol:                    $.DEFAULT_SETTINGS.serverProtocol,
+        tileLoadBudget:                    $.DEFAULT_SETTINGS.tileLoadBudget,
         originalDataType:                  undefined,
-        _currentMaxTilesPerFrame:          (options.maxTilesPerFrame || $.DEFAULT_SETTINGS.maxTilesPerFrame) * 10
+        _currentMaxTilesPerFrame:          (options.maxTilesPerFrame || $.DEFAULT_SETTINGS.maxTilesPerFrame) * 10,
+        _loadCandidateLimit:               (options.maxTilesPerFrame || $.DEFAULT_SETTINGS.maxTilesPerFrame) * 10,
+        // Ranked tiles to download, dispatched by the scheduler.
+        _wishList:                         [],
+        // Next _wishList entry the scheduler looks at; the list is consumed from the front, not shifted.
+        _wishListHead:                     0,
+        // Whether _rankLoadCandidates() cut the wish list at _loadCandidateLimit.
+        _wishListTruncated:                false,
+        _wishListTime:                     0,
+        // What the last tile selection was built against, see _canReuseTileSelection().
+        _selectionDirty:                   true,
+        _selectionCacheGeneration:         -1,
+        _selectionImageGeneration:         -1,
+        // Bumped by the TileCache when a change touches this image's tiles, see TileCache#_touchTile().
+        _cacheGeneration:                  0,
+        _selectionInvalidatedAt:           -1,
+        _frameStamp:                       0,
+        _loadPlan:                         null,
+        // Destination tiles not yet loaded, see TileLoadScheduler#destinationDemandFor.
+        _destinationPending:               0,
+        _destinationKnown:                 false,
+        _destinationCount:                 0,
+        // Tunables for test/demo/animationprefetch.html: 'lookahead', 'destination' or 'current'.
+        _loadPlanner:                      'lookahead',
+        _minPathDwell:                     400,
+        _arrivalSafety:                    1.5,
+        _schedulerOrigin:                  null,
+        _schedulerLimit:                   0
     }, options );
+
+    // Set by World#addItem: only images in a world are scheduled, the rest load directly.
+    this._schedulerRegistered = false;
 
     this._preload = this.preload;
     delete this.preload;
@@ -372,6 +404,8 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
      */
     reset: function() {
         this._tileCache.clearTilesFor(this);
+        this._wishList.length = 0;
+        this._wishListHead = 0;
         this._boostTileLoadingRate();
         this.lastResetTime = $.now();
         this._needsDraw = true;
@@ -382,7 +416,8 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
     /**
      * Temporarily raise the number of tile downloads started per frame, so that a view which just became
      * incomplete refills quickly instead of at the steady-state rate. Decays back to maxTilesPerFrame in
-     * _updateLevelsForViewport(), one halving per frame.
+     * _updateLevelsForViewport(): one halving per frame, or with serverProtocol false one per pyramid level
+     * visited, as before the scheduler.
      * @private
      */
     _boostTileLoadingRate: function() {
@@ -403,7 +438,12 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
 
         const updated = (xUpdated || yUpdated || scaleUpdated || degreesUpdated || this._needsUpdate);
 
-        if (updated || viewportChanged || !this._fullyLoaded){
+        if (updated || viewportChanged || (!this._fullyLoaded && !this._canReuseTileSelection())) {
+            // Stamped before the rebuild: a change the rebuild itself causes is seen next frame.
+            this._selectionCacheGeneration = this._tileCache._generation;
+            this._selectionImageGeneration = this._cacheGeneration;
+            this._selectionInvalidatedAt = this.viewer.world.__invalidatedAt;
+            this._selectionDirty = false;
             const fullyLoadedFlag = this._updateLevelsForViewport();
             this._setFullyLoaded(fullyLoadedFlag);
         }
@@ -422,6 +462,38 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         }
 
         return false;
+    },
+
+    /**
+     * Whether the tile selection of the last frame (draw list, coverage, wish list) still holds, so that
+     * _updateLevelsForViewport() can be skipped. Only for scheduled images: while their origin is busy, the
+     * wanted tiles stay unrequested and would otherwise be collected, checked and ranked again every frame.
+     * Frame-paced images start their downloads from the rebuild itself, so they never skip it.
+     * The caller has already checked that neither the view nor this image's own transform changed.
+     * @private
+     * @returns {Boolean}
+     */
+    _canReuseTileSelection: function() {
+        if (!this._schedulerRegistered || this._selectionDirty || this._tilesInvalidated || this._loadPlan ||
+            this._isBlending || this._wasBlending) {
+            return false;
+        }
+        const viewer = this.viewer;
+        if (this._selectionCacheGeneration !== this._tileCache._generation ||
+            this._selectionImageGeneration !== this._cacheGeneration ||
+            this._selectionInvalidatedAt !== viewer.world.__invalidatedAt) {
+            return false;
+        }
+        // A cut wish list that has been used up may have left wanted tiles out.
+        if (this._wishListTruncated && this._wishListHead >= this._wishList.length) {
+            return false;
+        }
+        // The candidate limit follows the origin's limit (protocol detection, origin discovery).
+        if (this._schedulerLimit !== $.tileLoadScheduler.limitFor(this._schedulerOrigin)) {
+            return false;
+        }
+        // Handlers of these expect to hear about every frame.
+        return !viewer.numberOfHandlers('update-level') && !viewer.numberOfHandlers('update-tile');
     },
 
     /**
@@ -490,6 +562,10 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
      * Destroy the TiledImage (unload current loaded tiles).
      */
     destroy: function() {
+        $.tileLoadScheduler.unregister(this);
+        this._schedulerRegistered = false;
+        this._wishList.length = 0;
+        this._wishListHead = 0;
         this.reset();
         this.source.destroy(this.viewer);
     },
@@ -1197,6 +1273,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
     setPreload: function(preload) {
         this._preload = !!preload;
         this._needsDraw = true;
+        this._selectionDirty = true;
     },
 
     /**
@@ -1453,10 +1530,21 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
                 }
             }
 
-            for (let i = 0; i < this._imageLoader.jobQueue.length; i++) {
-                const job = this._imageLoader.jobQueue[i];
+            // A queued BatchImageJob has no tile of its own, only its children.
+            const updateQueuedJob = function(job) {
+                if (!job.tile) {
+                    return;
+                }
                 job.loadWithAjax = job.tile.loadWithAjax;
                 job.ajaxHeaders = job.tile.loadWithAjax ? job.tile.ajaxHeaders : null;
+            };
+            for (let i = 0; i < this._imageLoader.jobQueue.length; i++) {
+                const job = this._imageLoader.jobQueue[i];
+                if (job.jobs) {
+                    job.jobs.forEach(updateQueuedJob);
+                } else {
+                    updateQueuedJob(job);
+                }
             }
         }
     },
@@ -1534,13 +1622,15 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
     _updateLevelsForViewport: function(){
         const drawArea = this.getDrawArea();
 
-        let loadArea = drawArea;
         let bestLoadTileCandidates = this._getCachedArray('bestLoadTileCandidates', 0);
-
-        if (this.loadDestinationTilesOnAnimation) {
-            loadArea = this.getLoadArea();
-        }
         const currentTime = $.now();
+
+        this._wishList = bestLoadTileCandidates;
+        this._wishListHead = 0;
+        this._wishListTruncated = false;
+        this._wishListTime = currentTime;
+        this._frameStamp++;
+        this._destinationCount = 0;
 
         // reset each tile's beingDrawn flag
         for (const tileInfo of this._lastDrawn) {
@@ -1551,21 +1641,33 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         this._tilesLoading = 0;
         this.loadingCoverage = {};
 
-        if (!drawArea){
-            this._needsDraw = false;
-            return this._fullyLoaded;
+        this._loadCandidateLimit = this._currentMaxTilesPerFrame;
+        if (this._schedulerRegistered) {
+            // Cached per frame: limitFor() scans every registered image.
+            this._schedulerLimit = $.tileLoadScheduler.limitFor(this._schedulerOrigin);
+            this._loadCandidateLimit = Math.max(this._loadCandidateLimit, 2 * this._schedulerLimit);
         }
+
+        if (!drawArea){
+            this._loadPlan = null;
+            this._destinationPending = 0;
+            this._destinationKnown = true;
+            this._needsDraw = false;
+            // Nothing to draw needs no tiles. Keeping the last flag would leave an image that left the view while
+            // loading "not fully loaded" for good.
+            return true;
+        }
+
+        this._loadPlan = this._planLoad(currentTime, false);
 
         // Figure the list of levels we should draw at the current zoom
         const minLevel = this.source.minLevel || 0;
         const maxLevel = this.source.maxLevel || 0;
 
         let coverageSucceeded = false;
+        // Pyramid levels passed to _updateLevel() this frame; the legacy loader decays its boost per level.
+        let levelsVisited = 0;
 
-        const targetZeroRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-            this.source.getPixelRatio(Math.max(this.savedCutOffLevel, 0)), false
-        ).x * this._scaleSpring.current.value;
-        const optimalRatio = this.immediateRender ? 1 : targetZeroRatio;
         let maxPxRatio = this.source.getPixelRatio(maxLevel).x;
 
         // Find the level whose render pixel ratio is closest to 1
@@ -1588,23 +1690,14 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
                 continue;
             }
 
-            const targetRenderPixelRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-                this.source.getPixelRatio(level),
-                false
-            ).x * this._scaleSpring.current.value;
-
-            const levelOpacity = this._getLevelOpacity(currentRenderPixelRatio);
-            const levelVisibility = optimalRatio / Math.abs(
-                optimalRatio - targetRenderPixelRatio
-            );
-
             // Update the level and keep track of 'best' tiles to load
+            levelsVisited++;
             const result = this._updateLevel(
                 level,
-                levelOpacity,
-                levelVisibility,
+                this._getLevelOpacity(currentRenderPixelRatio),
+                this._levelVisibility(level),
                 drawArea,
-                loadArea,
+                drawArea,
                 currentTime,
                 bestLoadTileCandidates
             );
@@ -1632,34 +1725,20 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         if (!coverageSucceeded) {
             // Force the cutoff level to be drawn - which happens if coverage test fails and we did not covered cutfOffLevel yet
             const level = this.savedCutOffLevel;
-            const targetRenderPixelRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-                this.source.getPixelRatio(level),
-                false
-            ).x * this._scaleSpring.current.value;
-
-            const targetZeroRatio = this.viewport.deltaPixelsFromPointsNoRotate(
-                this.source.getPixelRatio(Math.max(this.savedCutOffLevel, 0)), false
-            ).x * this._scaleSpring.current.value;
-
             const currentRenderPixelRatio =
                 this.viewport.deltaPixelsFromPointsNoRotate(
                     this.source.getPixelRatio(level),
                     true
                 ).x * this._scaleSpring.current.value;
 
-            const optimalRatio = this.immediateRender ? 1 : targetZeroRatio;
-            const levelOpacity = this._getLevelOpacity(currentRenderPixelRatio);
-            const levelVisibility = optimalRatio / Math.abs(
-                optimalRatio - targetRenderPixelRatio
-            );
-
             // Update the level and keep track of 'best' tiles to load
+            levelsVisited++;
             const result = this._updateLevel(
                 level,
-                levelOpacity,
-                levelVisibility,
+                this._getLevelOpacity(currentRenderPixelRatio),
+                this._levelVisibility(level),
                 drawArea,
-                loadArea,
+                drawArea,
                 currentTime,
                 bestLoadTileCandidates
             );
@@ -1671,27 +1750,72 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         }
 
 
-        // _currentMaxTilesPerFrame is temporarily boosted whenever new tiles become needed; bring it down once
-        // per frame if necessary. This must not live in _updateLevel(), which runs once per pyramid level and
-        // would collapse the whole boost within a single frame.
-        if (this._currentMaxTilesPerFrame > this.maxTilesPerFrame) {
-            this._currentMaxTilesPerFrame = Math.max(Math.ceil(this._currentMaxTilesPerFrame / 2), this.maxTilesPerFrame);
-        }
-
-        // Load the new 'best' n tiles
-        if (bestLoadTileCandidates && bestLoadTileCandidates.length > 0) {
-            // We need to set loading state immediatelly, if we need setTimeout() here,
-            // we should immediatelly set loading=true to all tiles
-            for (const tile of bestLoadTileCandidates) {
-                if (tile) {
-                    this._loadTile(tile, currentTime);
+        // _currentMaxTilesPerFrame is temporarily boosted whenever new tiles become needed.
+        if (this.serverProtocol) {
+            // Scheduled: bring it down once per frame. Per pyramid level, the whole boost would collapse
+            // within a single frame.
+            if (this._currentMaxTilesPerFrame > this.maxTilesPerFrame) {
+                this._currentMaxTilesPerFrame = Math.max(Math.ceil(this._currentMaxTilesPerFrame / 2), this.maxTilesPerFrame);
+            }
+        } else {
+            // serverProtocol: false must behave as before the scheduler: one halving per visited level, and
+            // the candidates capped at the allowance of the last level visited. Halving per frame instead
+            // starts about ten downloads per image at once, which with many images floods the browser's
+            // connection pool and times tiles out while they wait behind info requests.
+            let limit = this._currentMaxTilesPerFrame;
+            for (let i = 0; i < levelsVisited; i++) {
+                this._loadCandidateLimit = limit;
+                if (limit > this.maxTilesPerFrame) {
+                    limit = Math.max(Math.ceil(limit / 2), this.maxTilesPerFrame);
                 }
             }
-            this._needsDraw = true;
-            return false;
-        } else {
-            return this._tilesLoading === 0;
+            this._currentMaxTilesPerFrame = limit;
         }
+
+        // The destination first: its missing tile count decides whether there is time for the path.
+        const plan = this._loadPlan;
+        if (plan) {
+            const destination = plan.samples[0];
+            // The path samples are appended by _planPath(), once the destination has been counted.
+            for (let i = 0; ; i++) {
+                if (i === 1) {
+                    if (!plan.lookAhead) {
+                        break;
+                    }
+                    this._planPath(plan, currentTime, this._destinationCount);
+                    for (const tile of bestLoadTileCandidates) {
+                        if (tile.inLoadArea) {
+                            tile.loadDeadline = destination.deadline;
+                        }
+                    }
+                }
+                const sample = plan.samples[i];
+                if (!sample) {
+                    break;
+                }
+                for (const level of sample.levels) {
+                    bestLoadTileCandidates = this._visitLoadSample(level, sample, currentTime, bestLoadTileCandidates);
+                }
+            }
+        }
+        const withheld = this._rankLoadCandidates(bestLoadTileCandidates, currentTime);
+        this._destinationPending = this._destinationCount;
+        this._destinationKnown = !!this._loadPlan;
+
+        // Load the new 'best' n tiles; a scheduled image leaves its wish list to the scheduler's pump().
+        const count = bestLoadTileCandidates.length;
+        if (withheld || count) {
+            if (!this._schedulerRegistered) {
+                for (const tile of bestLoadTileCandidates) {
+                    this._loadTile(tile, currentTime);
+                }
+                if (count) {
+                    this._needsDraw = true;
+                }
+            }
+            return false;
+        }
+        return this._tilesLoading === 0;
     },
 
     /**
@@ -1820,7 +1944,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
      * @param {Number} levelOpacity
      * @param {Number} levelVisibility
      * @param {OpenSeadragon.Rect} drawArea
-     * @param {OpenSeadragon.Rect} loadArea
+     * @param {OpenSeadragon.Rect} loadArea falsey to only draw, else the draw area's tiles are load candidates
      * @param {Number} currentTime
      * @param {OpenSeadragon.Tile[]} bestLoadTileCandidates Array of the current best tiles
      * @returns {Object} Dictionary {
@@ -1873,26 +1997,72 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         this._resetCoverage(this.coverage, level);
         this._resetCoverage(this.loadingCoverage, level);
 
+        // While animating, current-view tiles get no deadline; _rankLoadCandidates keeps only the coarsest.
+        const drawDeadline = loadArea ? (this._loadPlan ? Infinity : currentTime) : null;
+
         let tilesToDraw = null;
         let tileIndex = 0;
 
-        // Iterate over tiles and decide, which will be loaded and drawn
+        // Iterate over tiles and decide, which will be drawn
         this._visitTiles(level, drawArea, (x, y, total) => {
-            const tile = this._getTile(
-                x, y,
-                level,
-                currentTime,
-                numberOfTiles
-            );
+            const tile = this._visitTileForLoad(x, y, level, numberOfTiles, viewportCenter, levelVisibility,
+                currentTime, drawDeadline, !this._loadPlan, bestLoadTileCandidates);
 
             if (!tilesToDraw) {
                 tilesToDraw = this._getCachedArray(level, total);
             }
 
-            /////////////////////////////////////////////////////
-            // First Part: Decide if tile will be used to draw //
-            /////////////////////////////////////////////////////
+            this._setCoverage( this.coverage, level, x, y, false );
 
+            if (tile.exists && tile.loaded) {
+                if (tile.opacity === 1) {
+                    this._setCoverage( this.coverage, level, x, y, true );
+                }
+
+                // Tiles are carried in info objects
+                tilesToDraw[tileIndex++] = {
+                    tile: tile,
+                    level: level,
+                    levelOpacity: levelOpacity,
+                    currentTime: currentTime
+                };
+                this._setCoverage(this.loadingCoverage, level, x, y, true);
+            }
+        });
+
+        if (tilesToDraw) {
+            tilesToDraw.length = tileIndex;
+        }
+
+        return {
+            bestLoadTileCandidates: bestLoadTileCandidates,
+            tilesToDraw: tilesToDraw || []
+        };
+    },
+
+    /**
+     * Announce, position and consider one tile for loading; once per frame, with its earliest deadline.
+     * @private
+     * @param {Number} x
+     * @param {Number} y
+     * @param {Number} level
+     * @param {OpenSeadragon.Point} numberOfTiles
+     * @param {OpenSeadragon.Point} viewportCenter
+     * @param {Number} levelVisibility
+     * @param {Number} currentTime
+     * @param {Number|null} deadline when the tile has to be requested; null if it is not to be loaded
+     * @param {Boolean} isDestination whether the tile is part of where the animation ends
+     * @param {OpenSeadragon.Tile[]} candidates
+     * @returns {OpenSeadragon.Tile}
+     */
+    _visitTileForLoad: function(x, y, level, numberOfTiles, viewportCenter, levelVisibility, currentTime,
+                                deadline, isDestination, candidates) {
+        const tile = this._getTile(x, y, level, currentTime, numberOfTiles);
+        const stamp = this._frameStamp;
+        const firstVisit = tile._visitStamp !== stamp;
+
+        if (firstVisit) {
+            tile._visitStamp = stamp;
             if (this.viewer && this.viewer.numberOfHandlers("update-tile")) {
                 /**
                  * This event is called before tile is being updated: its position, coverage and other properties.
@@ -1912,69 +2082,424 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
                     tile: tile
                 });
             }
-
-            this._setCoverage( this.coverage, level, x, y, false );
-
             if (tile.exists) {
-                if (tile.loaded) {
-                    if (tile.opacity === 1) {
-                        this._setCoverage( this.coverage, level, x, y, true );
-                    }
-
-                    // Tiles are carried in info objects
-                    tilesToDraw[tileIndex++] = {
-                        tile: tile,
-                        level: level,
-                        levelOpacity: levelOpacity,
-                        currentTime: currentTime
-                    };
-                    this._setCoverage(this.loadingCoverage, level, x, y, true);
-                }
-
-                this._positionTile(
-                    tile,
-                    this.source.tileOverlap,
-                    this.viewport,
-                    viewportCenter,
-                    levelVisibility
-                );
+                // Also for tiles only loaded, never drawn: ranking uses the position.
+                this._positionTile(tile, this.source.tileOverlap, this.viewport, viewportCenter,
+                    levelVisibility, isDestination);
             }
+        } else if (isDestination) {
+            tile.inLoadArea = true;
+        }
 
-            /////////////////////////////////////////////////////
-            // Second Part: Decide if tile will be loaded      //
-            /////////////////////////////////////////////////////
+        if (deadline === null || tile.loaded) {
+            return tile;
+        }
 
-            if (loadArea && !tile.loaded) {
-                let loadingCoverage = tile.loading || this._isCovered(this.loadingCoverage, level, x, y);
-                this._setCoverage(this.loadingCoverage, level, x, y, loadingCoverage);
+        if (isDestination && tile.exists && tile._destinationStamp !== stamp) {
+            tile._destinationStamp = stamp;
+            this._destinationCount++;
+        }
 
-                if ( !tile.exists ) {
-                    return;
-                }
-
-                // Try-find will populate tile with data if equal tile exists in system
-                if (!tile.loading && this._tryFindTileCacheRecord(tile)) {
-                    loadingCoverage = true;
-                }
-
-                if (tile.loading) {
-                    // the tile is already in the download queue or being processed
-                    this._tilesLoading++;
-                } else if (!loadingCoverage) {
-                    // add tile to best tiles to load only when not loaded already
-                    bestLoadTileCandidates = this._compareTiles( bestLoadTileCandidates, tile, this._currentMaxTilesPerFrame);
-                }
+        if (!firstVisit) {
+            if (tile._candidateStamp === stamp && deadline < tile.loadDeadline) {
+                tile.loadDeadline = deadline;
             }
+            return tile;
+        }
+
+        let loadingCoverage = tile.loading || this._isCovered(this.loadingCoverage, level, x, y);
+        this._setCoverage(this.loadingCoverage, level, x, y, loadingCoverage);
+
+        if ( !tile.exists ) {
+            return tile;
+        }
+
+        // Try-find will populate tile with data if equal tile exists in system. A miss holds until the cache
+        // changes, so a tile waiting for its download is not looked up again every frame.
+        if (!tile.loading && (tile._cacheMissGeneration !== this._tileCache._generation ||
+                tile._cacheMissImageGeneration !== this._cacheGeneration)) {
+            if (this._tryFindTileCacheRecord(tile)) {
+                loadingCoverage = true;
+            } else {
+                tile._cacheMissGeneration = this._tileCache._generation;
+                tile._cacheMissImageGeneration = this._cacheGeneration;
+                this._tileCache.noteCacheMiss(tile.originalCacheKey, this);
+            }
+        }
+
+        if (tile.loading) {
+            // the tile is already in the download queue or being processed
+            this._tilesLoading++;
+        } else if (!loadingCoverage) {
+            tile._candidateStamp = stamp;
+            tile.loadDeadline = deadline;
+            candidates.push(tile);
+        }
+        return tile;
+    },
+
+    /**
+     * Consider the tiles of one planned load sample at one level.
+     * @private
+     * @param {Number} level
+     * @param {Object} sample see _planLoad()
+     * @param {Number} currentTime
+     * @param {OpenSeadragon.Tile[]} candidates
+     * @returns {OpenSeadragon.Tile[]} candidates
+     */
+    _visitLoadSample: function(level, sample, currentTime, candidates) {
+        if (!this.loadingCoverage[level]) {
+            this._resetCoverage(this.loadingCoverage, level);
+        }
+        const numberOfTiles = this.source.getNumTiles(level);
+        const viewportCenter = this.viewport.pixelFromPoint(this.viewport.getCenter());
+        const visibility = this._levelVisibility(level);
+        this._visitTiles(level, sample.area, (x, y) => {
+            this._visitTileForLoad(x, y, level, numberOfTiles, viewportCenter, visibility, currentTime,
+                sample.deadline, sample.destination, candidates);
         });
+        return candidates;
+    },
 
-        if (tilesToDraw) {
-            tilesToDraw.length = tileIndex;
+    /**
+     * Rank this frame's candidates into the wish list.
+     * @private
+     * @param {OpenSeadragon.Tile[]} candidates modified in place
+     * @param {Number} currentTime
+     * @returns {Boolean} whether a wanted tile of the current view was left out
+     */
+    _rankLoadCandidates: function(candidates, currentTime) {
+        let coarsestDrawn = Infinity;
+        if (this._loadPlan) {
+            for (let level = 0; level < this._tilesToDraw.length; level++) {
+                if (this._tilesToDraw[level]) {
+                    coarsestDrawn = level;
+                    break;
+                }
+            }
+        }
+
+        let withheld = false;
+        let count = 0;
+        for (let i = 0; i < candidates.length; i++) {
+            const tile = candidates[i];
+            if (tile.loadDeadline === Infinity) {
+                if (tile.level <= coarsestDrawn) {
+                    tile.loadDeadline = currentTime;
+                } else {
+                    withheld = true;
+                    continue;
+                }
+            }
+            candidates[count++] = tile;
+        }
+        candidates.length = count;
+        const limit = this._loadCandidateLimit;
+        if (count > 2 * limit) {
+            this._selectBestCandidates(candidates, limit);
+        } else {
+            candidates.sort(this._sortTilesComparator);
+        }
+        if (candidates.length > limit) {
+            candidates.length = limit;
+        }
+        this._wishListTruncated = count > limit;
+        return withheld;
+    },
+
+    /**
+     * Keep the best `limit` candidates, sorted, at the front of the array and drop the rest; cheaper than a
+     * full sort when only a few of many candidates are kept.
+     * @private
+     * @param {OpenSeadragon.Tile[]} candidates modified in place
+     * @param {Number} limit
+     */
+    _selectBestCandidates: function(candidates, limit) {
+        const compare = this._sortTilesComparator;
+        let kept = 0;
+        for (let i = 0; i < candidates.length; i++) {
+            const tile = candidates[i];
+            if (kept === limit && compare(candidates[kept - 1], tile) <= 0) {
+                continue;
+            }
+            // Insertion into the sorted front; when full, the worst kept tile falls off.
+            let j = kept < limit ? kept++ : kept - 1;
+            while (j > 0 && compare(candidates[j - 1], tile) > 0) {
+                candidates[j] = candidates[j - 1];
+                j--;
+            }
+            candidates[j] = tile;
+        }
+        candidates.length = kept;
+    },
+
+    /**
+     * Visibility score of a level at the destination zoom, as in _updateLevelsForViewport().
+     * @private
+     * @param {Number} level
+     * @returns {Number}
+     */
+    _levelVisibility: function(level) {
+        const scale = this._scaleSpring.current.value;
+        const optimalRatio = this.immediateRender ? 1 : this.viewport.deltaPixelsFromPointsNoRotate(
+            this.source.getPixelRatio(Math.max(this.savedCutOffLevel, 0)), false).x * scale;
+        const targetRenderPixelRatio = this.viewport.deltaPixelsFromPointsNoRotate(
+            this.source.getPixelRatio(level), false).x * scale;
+        return optimalRatio / Math.abs(optimalRatio - targetRenderPixelRatio);
+    },
+
+    /**
+     * The level _updateLevelsForViewport() would draw at the given zoom.
+     * @private
+     * @param {Number} viewportZoom
+     * @param {Number} scale the image's scale (its width in viewport units)
+     * @returns {Number}
+     */
+    _levelForZoom: function(viewportZoom, scale) {
+        const minLevel = this.source.minLevel || 0;
+        const maxLevel = this.source.maxLevel || 0;
+        const pixelsPerPoint = this.viewport._containerInnerSize.x * viewportZoom * scale;
+        let lastRatio = this.source.getPixelRatio(maxLevel).x;
+        for (let level = maxLevel; level > minLevel; level--) {
+            const ratio = this.source.getPixelRatio(level).x;
+            if (this.discardLevelsBelowDownsampleRatio > 1 && level !== maxLevel &&
+                ratio / lastRatio < this.discardLevelsBelowDownsampleRatio) {
+                continue;
+            }
+            lastRatio = ratio;
+            if (ratio * pixelsPerPoint >= this.minPixelRatio) {
+                return level;
+            }
+        }
+        return minLevel;
+    },
+
+    /**
+     * The next coarser level the draw loop accepts, see discardLevelsBelowDownsampleRatio.
+     * @private
+     * @param {Number} level an accepted level above minLevel
+     * @returns {Number}
+     */
+    _coarserLevel: function(level) {
+        const minLevel = this.source.minLevel || 0;
+        const ratio = this.source.getPixelRatio(level).x;
+        while (--level > minLevel &&
+            this.source.getPixelRatio(level).x / ratio < this.discardLevelsBelowDownsampleRatio) {
+            // discarded level
+        }
+        return level;
+    },
+
+    /**
+     * @private
+     * @returns {Number} time at which this image's own animation (position, scale, rotation) ends, 0 at rest
+     */
+    _animationEndTime: function() {
+        return $.Spring.animationEndTime([this._xSpring, this._ySpring, this._scaleSpring, this._degreesSpring]);
+    },
+
+    /**
+     * Where this image's tiles will be needed at a given time, if no target changes.
+     * @private
+     * @param {Number} time timestamp in ms; Infinity for the end of the animation
+     * @returns {Object|null} {time, area (image coordinates), zoom, center (viewport), scale, level};
+     *   null if the predicted view does not show the image
+     */
+    _sampleAt: function(time) {
+        const view = this.viewport._predictAt(time);
+        const x = this._xSpring.valueAt(time);
+        const y = this._ySpring.valueAt(time);
+        const scale = this._scaleSpring.valueAt(time);
+        const degrees = this._degreesSpring.valueAt(time);
+
+        // _viewportToTiledImageRectangle() with the springs taken at `time`.
+        const rotationPoint = new $.Point(x + scale / 2, y + this.normHeight * scale / 2);
+        const rect = view.bounds.rotate(-degrees, rotationPoint);
+        let area = new $.Rect((rect.x - x) / scale, (rect.y - y) / scale,
+            rect.width / scale, rect.height / scale, rect.degrees);
+
+        if (!this.wrapHorizontal && !this.wrapVertical) {
+            const imageBounds = this._clip ?
+                this._clip.times(1 / this.source.dimensions.x) :
+                new $.Rect(0, 0, 1, this.normHeight);
+            area = area.intersection(imageBounds);
+            if (!area) {
+                return null;
+            }
         }
 
         return {
-            bestLoadTileCandidates: bestLoadTileCandidates,
-            tilesToDraw: tilesToDraw || []
+            time: time,
+            area: area,
+            zoom: view.zoom,
+            center: view.center,
+            scale: scale,
+            level: this._levelForZoom(view.zoom, scale)
         };
+    },
+
+    /**
+     * When the animation looks arrived: within one destination tile and half a pyramid level of the end.
+     * @private
+     * @param {Number} now
+     * @param {Number} end time the animation formally ends
+     * @param {Object} destination sample at the end, see _sampleAt()
+     * @returns {Number}
+     */
+    _perceivedArrival: function(now, end, destination) {
+        const tileWidth = this.getTileBounds(destination.level, 0, 0).width * destination.scale;
+        const maxZoomStep = Math.LN2 / 2;
+        const viewport = this.viewport;
+        const arrived = function(time) {
+            const view = viewport._predictAt(time);
+            return Math.abs(Math.log(view.zoom / destination.zoom)) <= maxZoomStep &&
+                view.center.distanceTo(destination.center) <= tileWidth;
+        };
+        if (arrived(now)) {
+            return now;
+        }
+        let lo = now;
+        let hi = end;
+        for (let i = 0; i < 8; i++) {
+            const mid = (lo + hi) / 2;
+            if (arrived(mid)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return hi;
+    },
+
+    /**
+     * How long the view stays near where it is at `time`: until it pans a viewport width or zooms a level.
+     * @private
+     * @param {Number} time
+     * @returns {Number} milliseconds
+     */
+    _dwellAt: function(time) {
+        const step = 50;
+        const a = this.viewport._predictAt(time);
+        const b = this.viewport._predictAt(time + step);
+        const panSpeed = a.center.distanceTo(b.center) / step;
+        const zoomSpeed = Math.abs(Math.log(b.zoom / a.zoom)) / step;
+        const panDwell = panSpeed > 0 ? (1 / a.zoom) / panSpeed : Infinity;
+        const zoomDwell = zoomSpeed > 0 ? Math.LN2 / zoomSpeed : Infinity;
+        return Math.min(panDwell, zoomDwell);
+    },
+
+    /**
+     * Decide what to load while the view animates: the destination first, positions along the way only if
+     * the origin can still deliver every image's destination before arrival.
+     * @private
+     * @param {Number} now
+     * @param {Boolean} [withPath=true] false to plan only the destination
+     * @returns {Object|null} {samples: [{area, levels, deadline, destination}], arrival, lookAhead, pathReason}
+     *   pathReason: 'destination' (look-ahead off or not planned yet), 'retargeting', 'noTime' (nothing
+     *   requested now arrives before arrival), 'noSlack' (the destination needs all the time there is),
+     *   'dwell' (no position along the way stays on screen long enough) or 'ok'
+     */
+    _planLoad: function(now, withPath) {
+        if (!this.loadDestinationTilesOnAnimation || this._loadPlanner === 'current') {
+            return null;
+        }
+        const viewport = this.viewport;
+        const end = Math.max(viewport._animationEndTime(), this._animationEndTime());
+        if (!(end > now)) {
+            return null;
+        }
+
+        const destination = this._sampleAt(Infinity);
+        if (!destination) {
+            return null;
+        }
+        const minLevel = this.source.minLevel || 0;
+        destination.destination = true;
+        destination.deadline = now;
+        const coarser = destination.level > minLevel ? this._coarserLevel(destination.level) : null;
+        destination.levels = coarser !== null ? [destination.level, coarser] : [destination.level];
+        // pathReason is for diagnostics (test/demo/animationprefetch.html).
+        const plan = {samples: [destination], arrival: end, lookAhead: false, pathReason: 'destination'};
+
+        // An unsettled target is loaded coarse only, so abandoned targets cost little.
+        if (viewport._isRetargeting(now)) {
+            destination.levels = [coarser !== null ? coarser : destination.level];
+            plan.pathReason = 'retargeting';
+            return plan;
+        }
+
+        plan.arrival = this._perceivedArrival(now, end, destination);
+        plan.lookAhead = this._loadPlanner !== 'destination';
+        if (plan.lookAhead && withPath !== false) {
+            this._planPath(plan, now, this._destinationKnown ? this._destinationPending : undefined);
+        }
+        return plan;
+    },
+
+    /**
+     * Add positions along the way to a plan if there is time to spare.
+     * @private
+     * @param {Object} plan from _planLoad()
+     * @param {Number} now
+     * @param {Number} [ownDemand] destination tiles this image still needs; undefined if not counted yet
+     */
+    _planPath: function(plan, now, ownDemand) {
+        const destination = plan.samples[0];
+        const arrival = plan.arrival;
+        const scheduler = $.tileLoadScheduler;
+        const origin = this._schedulerOrigin;
+        const latency = scheduler.latencyFor(origin);
+        const budget = Math.max(1, this._schedulerRegistered ?
+            scheduler.budgetFor(origin) : (this._imageLoader && this._imageLoader.jobLimit) || 6);
+        if (ownDemand === undefined) {
+            // not counted yet: assume one round of requests
+            ownDemand = budget;
+        }
+        const demand = this._schedulerRegistered ?
+            scheduler.destinationDemandFor(origin, this, ownDemand) : ownDemand;
+        if (now + latency >= arrival) {
+            plan.pathReason = 'noTime';
+            return;
+        }
+
+        // About one latency per budget-full of destination tiles.
+        const latestStart = arrival - this._arrivalSafety * latency * Math.max(1, demand / budget);
+        let last = arrival;
+        if (demand > 0) {
+            if (latestStart <= now) {
+                plan.pathReason = 'noSlack';
+                return;
+            }
+            last = Math.min(arrival, latestStart + latency);
+        }
+
+        const first = now + latency;
+        const count = 3;
+        const step = count > 1 ? (last - first) / (count - 1) : 0;
+        for (let i = 0; i < count && first + i * step <= last; i++) {
+            const time = first + i * step;
+            if (this._dwellAt(time) < this._minPathDwell) {
+                continue;
+            }
+            const sample = this._sampleAt(time);
+            if (!sample) {
+                continue;
+            }
+            sample.destination = false;
+            sample.deadline = time - latency;
+            sample.levels = [sample.level];
+            plan.samples.push(sample);
+            if (step <= 0) {
+                break;
+            }
+        }
+
+        if (plan.samples.length > 1) {
+            destination.deadline = Math.max(now, latestStart);
+            plan.pathReason = 'ok';
+        } else {
+            plan.pathReason = 'dwell';
+        }
     },
 
     /**
@@ -2053,8 +2578,9 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
      * @param {OpenSeadragon.Viewport} viewport
      * @param {OpenSeadragon.Point} viewportCenter
      * @param {Number} levelVisibility
+     * @param {Boolean} inLoadArea whether the tile lies in the area the viewport is animating towards
      */
-    _positionTile: function( tile, overlap, viewport, viewportCenter, levelVisibility ){
+    _positionTile: function( tile, overlap, viewport, viewportCenter, levelVisibility, inLoadArea ){
         const boundsTL = tile.bounds.getTopLeft();
 
         boundsTL.x *= this._scaleSpring.current.value;
@@ -2097,6 +2623,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         tile.size       = sizeC;
         tile.squaredDistance   = tileSquaredDistance;
         tile.visibility = levelVisibility;
+        tile.inLoadArea = inLoadArea;
     },
 
     // private
@@ -2266,8 +2793,13 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         tile.loading = true;
         tile.tiledImage = this;
 
+        const src = tile.getUrl();
+        if (this._schedulerRegistered && this._schedulerOrigin === null) {
+            $.tileLoadScheduler.assignOrigin(this, src);
+        }
+
         if (!this._imageLoader.addJob({
-            src: tile.getUrl(),
+            src: src,
             tile: tile,
             source: this.source,
             postData: tile.postData,
@@ -2280,6 +2812,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
             },
             abort: function() {
                 tile.loading = false;
+                _this._selectionDirty = true;
             }
         })) {
             /**
@@ -2340,6 +2873,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
             });
             tile.loading = false;
             tile.exists = false;
+            this._selectionDirty = true;
             return;
         } else {
             tile.exists = true;
@@ -2348,6 +2882,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         if ( time < this.lastResetTime ) {
             $.console.warn( "Ignoring tile %s loaded before reset: %s", tile.toString(), tile.getUrl() );
             tile.loading = false;
+            this._selectionDirty = true;
             return;
         }
 
@@ -2409,6 +2944,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
             );
             tile.loading = false;
             tile.loaded = true;
+            _this._selectionDirty = true;
             _this.redraw();
             resolver(tile);
         }
@@ -2521,45 +3057,8 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         }
     },
 
-
     /**
-     * Determines the 'best tiles' from the given 'last best' tiles and the
-     * tile in question. Keeps the best tiles sorted according to visibility and distance.
-     * @private
-     *
-     * @param {OpenSeadragon.Tile[]} previousBest The best tiles so far. Must be sorted. If not,
-     *    call previousBest.sort(this._sortTilesComparator) first.
-     * @param {OpenSeadragon.Tile} tile The new tile to consider.
-     * @param {Number} maxNTiles The max number of best tiles.
-     * @returns {OpenSeadragon.Tile[]} The new best tiles.
-     */
-    _compareTiles: function( previousBest, tile, maxNTiles ) {
-        if ( !previousBest ) {
-            return [tile];
-        }
-
-        let inserted = false;
-        for (let tileIndex = 0; tileIndex < previousBest.length; tileIndex++) {
-            const nextTile = previousBest[tileIndex];
-            if (this._sortTilesComparator(nextTile, tile) > 0) {
-                previousBest.splice(tileIndex, 0, tile);
-                inserted = true;
-                break;
-            }
-        }
-
-        if (!inserted) {
-            previousBest.push(tile);
-        }
-
-        if (previousBest.length > maxNTiles) {
-            previousBest.pop();
-        }
-        return previousBest;
-    },
-
-    /**
-     * Comparator for tile sorting according to visibility and distance.
+     * Comparator for tile sorting, by load deadline first, then visibility and distance.
      * @private
      *
      * @param {OpenSeadragon.Tile} a The tile a.
@@ -2571,6 +3070,11 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         }
         if (b === null) {
             return -1;
+        }
+        const da = a.loadDeadline;
+        const db = b.loadDeadline;
+        if (typeof da === 'number' && typeof db === 'number' && da !== db) {
+            return da < db ? -1 : 1;
         }
         if (a.visibility === b.visibility) {
             // sort by smallest squared distance
