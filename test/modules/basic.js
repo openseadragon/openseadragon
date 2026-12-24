@@ -69,6 +69,132 @@
         viewer.open('/test/data/not-a-real-file');
     });
 
+    // ----------
+    // In the openAsync tests, a bare EventSource stands in for a tile source that isn't ready yet,
+    // so that the test decides when it becomes ready or fails.
+    function createTileSource() {
+        return new OpenSeadragon.DziTileSource(1000, 1000, 254, 1, '/test/data/testpattern_files/', 'jpg');
+    }
+
+    function nextTick() {
+        return new Promise((resolve) => setTimeout(resolve));
+    }
+
+    function countOpenHandlers() {
+        return ['open', 'open-failed', 'close'].map((name) => viewer.numberOfHandlers(name));
+    }
+
+    QUnit.test('openAsync resolves with the images in the order given', async function(assert) {
+        const handlerCounts = countOpenHandlers();
+        const first = createTileSource();
+        const second = createTileSource();
+        const lateSource = new OpenSeadragon.EventSource();
+        const promise = viewer.openAsync([lateSource, second]);
+
+        await nextTick(); // The second image is loaded now
+        lateSource.raiseEvent('ready', {tileSource: first});
+
+        const images = await promise;
+        assert.equal(images.length, 2, 'Both images are there');
+        assert.strictEqual(images[0].source, first, 'The first image is the first one given');
+        assert.strictEqual(images[1].source, second, 'The second image is the second one given');
+        assert.strictEqual(images[0], viewer.world.getItemAt(0), 'The images are the ones in the world');
+        assert.deepEqual(countOpenHandlers(), handlerCounts, 'No event handlers are left behind');
+    });
+
+    QUnit.test('openAsync leaves out images that fail', async function(assert) {
+        const first = createTileSource();
+        const second = createTileSource();
+        const badSource = new OpenSeadragon.EventSource();
+        const promise = viewer.openAsync([badSource, first, '/test/data/not-a-real-file', second]);
+
+        await nextTick(); // The good images are loaded now
+        badSource.raiseEvent('open-failed', {message: 'bad'});
+
+        const images = await promise;
+        assert.equal(images.length, 2, 'Only the good images are there');
+        assert.strictEqual(images[0].source, first, 'The first good image comes first');
+        assert.strictEqual(images[1].source, second, 'The second good image comes second');
+    });
+
+    QUnit.test('openAsync leaves out a missing first image', async function(assert) {
+        const good = createTileSource();
+        const images = await viewer.openAsync([null, good]);
+        assert.equal(images.length, 1, 'Only the good image is there');
+        assert.strictEqual(images[0].source, good, 'It is the right one');
+    });
+
+    QUnit.test('openAsync rejects when no image can be opened', async function(assert) {
+        const handlerCounts = countOpenHandlers();
+
+        await assert.rejects(
+            viewer.openAsync(['/test/data/not-a-real-file', '/test/data/not-a-real-file-either']),
+            (error) => error instanceof Error && /HTTP 404/.test(error.message) && error.cause.status === 404,
+            'The error tells what the open-failed event does'
+        );
+        assert.deepEqual(countOpenHandlers(), handlerCounts, 'No event handlers are left behind');
+    });
+
+    QUnit.test('openAsync with nothing to open', async function(assert) {
+        const handlerCounts = countOpenHandlers();
+
+        assert.deepEqual(await viewer.openAsync(), [], 'No tile source gives no images');
+        assert.deepEqual(await viewer.openAsync([]), [], 'An empty list gives no images');
+        assert.deepEqual(countOpenHandlers(), handlerCounts, 'No event handlers are left behind');
+    });
+
+    QUnit.test('openAsync in sequence mode', async function(assert) {
+        viewer.sequenceMode = true;
+
+        const images = await viewer.openAsync(['/test/data/tall.dzi', '/test/data/wide.dzi'], 1);
+        assert.equal(images.length, 1, 'Only one page is opened');
+        assert.equal(images[0].getContentSize().x, 2000, 'It is the initial page');
+        assert.deepEqual(await viewer.openAsync([]), [], 'An empty sequence gives no images');
+    });
+
+    QUnit.test('openAsync rejects when the viewer is closed first', async function(assert) {
+        const handlerCounts = countOpenHandlers();
+        let promise = viewer.openAsync('/test/data/testpattern.dzi');
+        viewer.close();
+        await assert.rejects(promise, /closed/, 'By close');
+
+        promise = viewer.openAsync('/test/data/testpattern.dzi');
+        viewer.open('/test/data/testpattern.dzi');
+        await assert.rejects(promise, /closed/, 'By open');
+        assert.deepEqual(countOpenHandlers(), handlerCounts, 'No event handlers are left behind');
+
+        promise = viewer.openAsync('/test/data/testpattern.dzi');
+        viewer.destroy();
+        await assert.rejects(promise, /closed/, 'By destroy');
+    });
+
+    QUnit.test('openAsync is not affected by the call it replaces', async function(assert) {
+        const good = createTileSource();
+        const badSource = new OpenSeadragon.EventSource();
+        const goodSource = new OpenSeadragon.EventSource();
+        const replaced = viewer.openAsync(badSource);
+        const promise = viewer.openAsync(goodSource);
+        await assert.rejects(replaced, /closed/, 'The first call rejects right away');
+
+        await nextTick();
+        badSource.raiseEvent('open-failed', {message: 'bad'});
+        await nextTick();
+        goodSource.raiseEvent('ready', {tileSource: good});
+
+        const images = await promise;
+        assert.equal(images.length, 1, 'Only the image of the second call is there');
+        assert.strictEqual(images[0].source, good, 'It is the right one');
+        assert.equal($('.openseadragon-message').length, 0, 'No message about the replaced image');
+    });
+
+    QUnit.test('openAsync without async support', async function(assert) {
+        OpenSeadragon.supportsAsync = false;
+        const promise = viewer.openAsync('/test/data/testpattern.dzi');
+        OpenSeadragon.supportsAsync = true;
+
+        await assert.rejects(promise, /sync mode/);
+    });
+
     QUnit.test('Zoom', function(assert) {
         const done = assert.async();
         viewer.addHandler("open", function () {

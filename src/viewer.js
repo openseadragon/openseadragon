@@ -757,9 +757,11 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
 
     /**
      * Open tiled images into the viewer, closing any others.
+     * This is asynchronous: the images are not in the viewer yet when this function returns.
      * To get the TiledImage instance created by open, add an event listener for
      * {@link OpenSeadragon.Viewer.html#.event:open}, which when fired can be used to get access
-     * to the instance, i.e., viewer.world.getItemAt(0).
+     * to the instance, i.e., viewer.world.getItemAt(0). If you prefer a Promise, use
+     * {@link OpenSeadragon.Viewer#openAsync} instead.
      * @function
      * @param {OpenSeadragon.TileSourceSpecifier|OpenSeadragon.TileSourceSpecifier[]} tileSources - This can be a TiledImage
      * specifier, a TileSource specifier, or an array of either. A TiledImage specifier
@@ -814,7 +816,9 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
             return this;
         }
 
-        this._opening = true;
+        // Unique to this call, so that it can tell if the viewer was closed or opened something else since
+        const opening = {};
+        this._opening = opening;
 
         const expected = tileSources.length;
         let successes = 0;
@@ -822,7 +826,7 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
         let failEvent;
 
         const checkCompletion = function() {
-            if (successes + failures === expected) {
+            if (successes + failures === expected && _this._opening === opening) {
                 if (successes) {
                     if (_this._firstOpen || !_this.preserveViewport) {
                         _this.viewport.goHome( true );
@@ -832,7 +836,7 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                     _this._firstOpen = false;
 
                     let source = tileSources[0];
-                    if (source.tileSource) {
+                    if (source && source.tileSource) {
                         source = source.tileSource;
                     }
 
@@ -939,6 +943,70 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
         }
 
         return this;
+    },
+
+    /**
+     * Open tiled images into the viewer, closing any others, and return a Promise
+     * that resolves with the opened images. This does the same as {@link OpenSeadragon.Viewer#open};
+     * only the way you get notified differs.
+     * @function
+     * @param {OpenSeadragon.TileSourceSpecifier|OpenSeadragon.TileSourceSpecifier[]} tileSources - This can be a TiledImage
+     * specifier, a TileSource specifier, or an array of either. A TiledImage specifier
+     * is the same as the options parameter for {@link OpenSeadragon.Viewer#addTiledImage},
+     * except for the index property; images are added in sequence.
+     * A TileSource specifier is anything you could pass as the tileSource property
+     * of the options parameter for {@link OpenSeadragon.Viewer#addTiledImage}.
+     * @param {Number} [initialPage] - If sequenceMode is true, display this page initially
+     * for the given tileSources. If specified, will overwrite the Viewer's existing initialPage property.
+     * @returns {OpenSeadragon.Promise<OpenSeadragon.TiledImage[]>} A promise that resolves with the opened
+     * images, in the order given, as soon as they are in the viewer. It doesn't wait for their tiles; see
+     * {@link OpenSeadragon.TiledImage#whenFullyLoaded} for that. Images that fail to open are left out. The
+     * promise rejects with an Error if none of the images can be opened (the cause property of the error is
+     * the open-failed event), or if the viewer is closed or opens something else first.
+     * @fires OpenSeadragon.Viewer.event:open
+     * @fires OpenSeadragon.Viewer.event:open-failed
+     */
+    openAsync: function (tileSources, initialPage) {
+        const handlers = {};
+
+        return new $.Promise((resolve, reject) => {
+            if (!$.supportsAsync) {
+                reject(new Error('[Viewer.openAsync] Not supported in sync mode!'));
+                return;
+            }
+
+            this.open(tileSources, initialPage);
+
+            if (!this._opening) {
+                // There was nothing to open, so none of the events below will come
+                resolve([]);
+                return;
+            }
+
+            handlers.open = () => {
+                const images = [];
+                for (let i = 0; i < this.world.getItemCount(); i++) {
+                    images.push(this.world.getItemAt(i));
+                }
+                resolve(images);
+            };
+            handlers['open-failed'] = event => {
+                reject(new Error(event.message, { cause: event }));
+            };
+            // Opening something else and destroying the viewer both close it first. So did the call above,
+            // which is why the handlers are only added now.
+            handlers.close = () => {
+                reject(new Error('[Viewer.openAsync] The viewer was closed before the images were opened'));
+            };
+
+            for (const eventName in handlers) {
+                this.addHandler(eventName, handlers[eventName]);
+            }
+        }).finally(() => {
+            for (const eventName in handlers) {
+                this.removeHandler(eventName, handlers[eventName]);
+            }
+        });
     },
 
     /**
@@ -1980,12 +2048,8 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
             return;
         }
 
-        // ensure nobody provided such entry
-        delete myQueueItem.tiledImage;
-        options.success = event => {
-            myQueueItem.tiledImage = event.item;
-            myQueueItem.originalSuccess = originalSuccess;
-
+        // add everybody at the front of the queue that's ready to go
+        const processReadyItems = () => {
             let queueItem, optionsClone;
             while (this._loadQueue.length) {
                 queueItem = this._loadQueue[0];
@@ -2050,7 +2114,19 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                 }
             }
         };
-        options.error = raiseAddItemFailed;
+
+        // ensure nobody provided such entry
+        delete myQueueItem.tiledImage;
+        options.success = event => {
+            myQueueItem.tiledImage = event.item;
+            myQueueItem.originalSuccess = originalSuccess;
+            processReadyItems();
+        };
+        options.error = event => {
+            raiseAddItemFailed(event);
+            // the images behind this one may have been waiting for it
+            processReadyItems();
+        };
         this.instantiateTiledImageClass(options);
     },
 

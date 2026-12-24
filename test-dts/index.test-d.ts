@@ -77,6 +77,7 @@ viewer.addTiledImage({
     tileSourceOptions: { tileQuality: "gray" },
 });
 viewer.open([{ tileSource: "https://example.com/iiif/abc/info.json", tileSourceOptions: { tileQuality: "gray" } }]);
+expectType<Promise<OpenSeadragon.TiledImage[]>>(viewer.openAsync([{ tileSource: "https://example.com/iiif/abc/info.json" }], 0));
 const item = viewer.world.getItemAt(0);
 if (item) {
     expectType<OpenSeadragon.Rect>(item.getBounds());
