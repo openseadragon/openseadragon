@@ -899,80 +899,48 @@
         viewer.open(DZI_PATH);
     });
 
-    QUnit.test('zoomBy with ref point', function(assert) {
+    function checkReferenceZoom(assert, method, flipped) {
         const done = assert.async();
-        const openHandler = function(event) {
-            viewer.removeHandler('open', openHandler);
+        viewer.addOnceHandler('open', function() {
             const viewport = viewer.viewport;
+            viewport.setFlip(flipped);
 
-            const expectedCenters = [
-                new OpenSeadragon.Point(5, 5),
-                new OpenSeadragon.Point(6.996, 6.996),
-                new OpenSeadragon.Point(7.246, 6.996),
-                new OpenSeadragon.Point(7.246, 6.996),
-                new OpenSeadragon.Point(7.621, 7.371),
-                new OpenSeadragon.Point(7.621, 7.371),
+            // Each immediate zoom starts at the preceding center. For example,
+            // zooming by 0.2 about x=0.001 takes x=5 to 0.001 + (5 - 0.001) / 0.2.
+            const centers = method === 'zoomBy' ? [
+                [5, 5], [24.996, 24.996], [49.742, 49.492], [49.742, 49.492],
+                [13.1855, 13.123], [13.1855, 13.123]
+            ] : [
+                [5, 5], [2.5005, 2.5005], [1.1502, 1.3002], [1.0701, 1.1451],
+                [1.017525, 1.036275], [1.017525, 1.036275]
             ];
-
+            let zoom = viewport.getZoom(true);
             for (let i = 0; i < testZoomLevels.length; i++) {
-                viewport.zoomBy(testZoomLevels[i], testPoints[i], true);
-                assert.propEqual(
-                    viewport.getZoom(),
-                    testZoomLevels[i],
-                    "Zoomed by the correct amount."
-                );
-                assertPointsEquals(
-                    assert,
-                    viewport.getCenter(),
-                    expectedCenters[i],
-                    1e-14,
-                    "Panned to the correct location."
-                );
-            }
+                const level = testZoomLevels[i];
+                const ref = testPoints[i];
+                const pixel = ref && viewport.pixelFromPoint(ref, true);
+                zoom = method === 'zoomBy' ? zoom * level : level;
+                viewport[method](level, ref, true);
 
+                assert.equal(viewport.getZoom(), zoom, 'Zoom level after step ' + i);
+                const center = new OpenSeadragon.Point(centers[i][0], centers[i][1]);
+                assertPointsEquals(assert, viewport.getCenter(), center, 1e-14, 'Pan after step ' + i);
+                if (ref) {
+                    assertPointsEquals(assert, viewport.pixelFromPoint(ref, true), pixel, EPSILON,
+                        'The reference pixel stays in place at step ' + i);
+                }
+            }
             done();
-        };
-        viewer.addHandler('open', openHandler);
+        });
         viewer.open(DZI_PATH);
+    }
+
+    QUnit.test('zoomBy with ref point', function(assert) {
+        checkReferenceZoom(assert, 'zoomBy', false);
     });
 
     QUnit.test('zoomBy flipped with ref point', function(assert) {
-        const done = assert.async();
-        const openHandler = function(event) {
-            viewer.removeHandler('open', openHandler);
-            const viewport = viewer.viewport;
-
-            viewport.setFlip(true);
-
-            const expectedFlippedCenters = [
-                new OpenSeadragon.Point(5, 5),
-                new OpenSeadragon.Point(6.996, 6.996),
-                new OpenSeadragon.Point(7.246, 6.996),
-                new OpenSeadragon.Point(7.246, 6.996),
-                new OpenSeadragon.Point(7.621, 7.371),
-                new OpenSeadragon.Point(7.621, 7.371),
-            ];
-
-            for (let i = 0; i < testZoomLevels.length; i++) {
-                viewport.zoomBy(testZoomLevels[i], testPoints[i], true);
-                assert.propEqual(
-                    testZoomLevels[i],
-                    viewport.getZoom(),
-                    "Zoomed flipped by the correct amount."
-                );
-                assertPointsEquals(
-                    assert,
-                    expectedFlippedCenters[i],
-                    viewport.getCenter(),
-                    1e-6,
-                    "Panned flipped to the correct location."
-                );
-            }
-
-            done();
-        };
-        viewer.addHandler('open', openHandler);
-        viewer.open(DZI_PATH);
+        checkReferenceZoom(assert, 'zoomBy', true);
     });
 
     QUnit.test('zoomTo no ref point', function(assert) {
@@ -997,79 +965,11 @@
     });
 
     QUnit.test('zoomTo with ref point', function(assert) {
-        const done = assert.async();
-        const openHandler = function(event) {
-            viewer.removeHandler('open', openHandler);
-            const viewport = viewer.viewport;
-
-            const expectedCenters = [
-                new OpenSeadragon.Point(5, 5),
-                new OpenSeadragon.Point(4.7505, 4.7505),
-                new OpenSeadragon.Point(4.6005, 4.7505),
-                new OpenSeadragon.Point(4.8455, 4.9955),
-                new OpenSeadragon.Point(5.2205, 5.3705),
-                new OpenSeadragon.Point(5.2205, 5.3705),
-            ];
-
-            for (let i = 0; i < testZoomLevels.length; i++) {
-                viewport.zoomTo(testZoomLevels[i], testPoints[i], true);
-                assert.propEqual(
-                    viewport.getZoom(),
-                    testZoomLevels[i],
-                    "Zoomed to the correct level."
-                );
-                assertPointsEquals(
-                    assert,
-                    expectedCenters[i],
-                    viewport.getCenter(),
-                    1e-14,
-                    "Panned to the correct location."
-                );
-            }
-
-            done();
-        };
-        viewer.addHandler('open', openHandler);
-        viewer.open(DZI_PATH);
+        checkReferenceZoom(assert, 'zoomTo', false);
     });
 
     QUnit.test('zoomTo flipped with ref point', function(assert) {
-        const done = assert.async();
-        const openHandler = function(event) {
-            viewer.removeHandler('open', openHandler);
-            const viewport = viewer.viewport;
-
-            viewport.setFlip(true);
-
-            const expectedFlippedCenters = [
-                new OpenSeadragon.Point(5, 5),
-                new OpenSeadragon.Point(4.7505, 4.7505),
-                new OpenSeadragon.Point(4.6005, 4.7505),
-                new OpenSeadragon.Point(4.8455, 4.9955),
-                new OpenSeadragon.Point(5.2205, 5.3705),
-                new OpenSeadragon.Point(5.2205, 5.3705),
-            ];
-
-            for (let i = 0; i < testZoomLevels.length; i++) {
-                viewport.zoomTo(testZoomLevels[i], testPoints[i], true);
-                assert.propEqual(
-                    viewport.getZoom(),
-                    testZoomLevels[i],
-                    "Zoomed flipped to the correct level."
-                );
-                assertPointsEquals(
-                    assert,
-                    expectedFlippedCenters[i],
-                    viewport.getCenter(),
-                    1e-14,
-                    "Panned flipped to the correct location."
-                );
-            }
-
-            done();
-        };
-        viewer.addHandler('open', openHandler);
-        viewer.open(DZI_PATH);
+        checkReferenceZoom(assert, 'zoomTo', true);
     });
 
     QUnit.test('rotation', function(assert){
@@ -1191,6 +1091,116 @@
             },
             method: 'pointFromPixel'
         });
+    });
+
+    QUnit.test('flipped pixels map to the same image point after zooming and panning', function(assert) {
+        const done = assert.async();
+        viewer.addOnceHandler('open', function() {
+            const viewport = viewer.viewport;
+            const image = viewer.world.getItemAt(0);
+            viewport.setMargins({left: 50, right: 10});
+            viewport.zoomTo(2, null, true);
+            viewport.panTo(new OpenSeadragon.Point(0.4, 0.6), true);
+            const size = image.getSizeInWindowCoordinates();
+            viewport.setFlip(true);
+
+            // In the 500px viewer the unflipped image point is at (358, 206).
+            const pixel = new OpenSeadragon.Point(142, 206);
+            const point = new OpenSeadragon.Point(0.5, 0.55);
+            const source = new OpenSeadragon.Point(500, 550);
+            assertPointsEquals(assert, viewport.pixelFromPoint(point, true), pixel, EPSILON, 'Screen pixel');
+            assertPointsEquals(assert, viewport.pointFromPixel(pixel), point, EPSILON, 'Viewport position');
+            assertPointsEquals(assert, viewport.viewportToImageCoordinates(viewport.pointFromPixel(pixel)),
+                source, EPSILON, 'Image pixel under the cursor');
+            assertPointsEquals(assert, image.viewerElementToImageCoordinates(pixel), source, EPSILON, 'Tiled image pixel');
+            assertPointsEquals(assert, image.imageToViewerElementCoordinates(source), pixel, EPSILON, 'Tiled image projection');
+            assertPointsEquals(assert, image.getSizeInWindowCoordinates(), size, EPSILON, 'Image dimensions');
+            assert.equal(pixel.x, 142, 'The input pixel is unchanged');
+            done();
+        });
+        viewer.open(DZI_PATH);
+    });
+
+    QUnit.test('rotation with margins uses the center of the entire canvas', function(assert) {
+        const done = assert.async();
+        viewer.addOnceHandler('open', function() {
+            const viewport = viewer.viewport;
+            viewport.setMargins({bottom: 50});
+            viewport.setRotation(90, true);
+            const center = new OpenSeadragon.Point(0.5, 0.5);
+            const expected = new OpenSeadragon.Point(275, 250);
+            for (const zoom of [1, 2]) {
+                viewport.zoomTo(zoom, null, true);
+                viewport.panTo(center, true);
+                // The inner center (250, 225) turns around the canvas center (250, 250).
+                assertPointsEquals(assert, viewport.pixelFromPoint(center, true), expected, EPSILON, 'Overlay anchor');
+                assertPointsEquals(assert, viewport.pointFromPixel(expected, true), center, EPSILON, 'Image center');
+                const bounds = viewport.viewportToViewerElementRectangle(viewport.getBoundsWithMargins(true));
+                Util.assertRectangleEquals(assert, bounds, new OpenSeadragon.Rect(0, 0, 500, 500),
+                    EPSILON, 'The visible tile area covers the entire canvas');
+            }
+            viewport.update();
+            viewport.rotateTo(180, center, true);
+            assertPointsEquals(assert, viewport.pixelFromPoint(center), expected, EPSILON, 'Rotation target');
+            viewport.update();
+            assertPointsEquals(assert, viewport.pixelFromPoint(center, true), expected, EPSILON, 'Explicit pivot stays fixed');
+            done();
+        });
+        viewer.open(DZI_PATH);
+    });
+
+    QUnit.test('the viewport flip is applied in screen space after rotation', function(assert) {
+        const done = assert.async();
+        viewer.addOnceHandler('open', function() {
+            const viewport = viewer.viewport;
+            viewport.setRotation(33, true);
+            const point = new OpenSeadragon.Point(0.35, 0.4);
+            const offset = new OpenSeadragon.Point(0.12, 0.08);
+            const rect = new OpenSeadragon.Rect(point.x, point.y, 0.12, 0.08, 15);
+            const pixel = viewport.pixelFromPoint(point, true);
+            const delta = viewport.deltaPixelsFromPoints(offset, true);
+            const center = viewport.viewportToViewerElementRectangle(rect).getCenter();
+
+            viewport.setFlip(true);
+
+            const width = viewport.getContainerSize().x;
+            const expected = new OpenSeadragon.Point(width - pixel.x, pixel.y);
+            const movement = new OpenSeadragon.Point(-delta.x, delta.y);
+            assertPointsEquals(assert, viewport.pixelFromPoint(point, true), expected, EPSILON, 'Mirror after rotation');
+            assertPointsEquals(assert, viewport.pointFromPixel(expected, true), point, EPSILON, 'Unmirror before rotation');
+            assertPointsEquals(assert, viewport.deltaPixelsFromPoints(offset, true), movement, EPSILON, 'Screen displacement');
+            assertPointsEquals(assert, viewport.deltaPointsFromPixels(movement, true), offset, EPSILON, 'Viewport displacement');
+
+            const mirrored = viewport.viewportToViewerElementRectangle(rect);
+            assertPointsEquals(assert, mirrored.getCenter(), new OpenSeadragon.Point(width - center.x, center.y),
+                EPSILON, 'Mirrored rectangle center');
+            Util.assertRectangleEquals(assert, viewport.viewerElementToViewportRectangle(mirrored), rect,
+                EPSILON, 'Rectangle round trip');
+            done();
+        });
+        viewer.open(DZI_PATH);
+    });
+
+    QUnit.test('zoomBy and zoomTo preserve the reference pixel in a rotated viewport', function(assert) {
+        const done = assert.async();
+        viewer.addOnceHandler('open', function() {
+            const viewport = viewer.viewport;
+            const ref = new OpenSeadragon.Point(0.4, 0.55);
+            viewport.setRotation(33, true);
+            for (const flipped of [false, true]) {
+                viewport.setFlip(flipped);
+                viewport.goHome(true);
+                const pixel = viewport.pixelFromPoint(ref, true);
+                viewport.zoomBy(2, ref);
+                assertPointsEquals(assert, viewport.pixelFromPoint(ref), pixel, EPSILON, 'zoomBy target');
+                viewport.zoomTo(1.5, ref, true);
+                assertPointsEquals(assert, viewport.pixelFromPoint(ref), pixel, EPSILON, 'zoomTo target');
+                viewport.update();
+                assertPointsEquals(assert, viewport.pixelFromPoint(ref, true), pixel, EPSILON, 'Updated position');
+            }
+            done();
+        });
+        viewer.open(DZI_PATH);
     });
 
     QUnit.test('viewportToImageCoordinates', function(assert) {

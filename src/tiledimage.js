@@ -585,9 +585,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
      * @returns {OpenSeadragon.Point} The TiledImage's content size, in window coordinates.
      */
     getSizeInWindowCoordinates: function() {
-        const topLeft = this.imageToWindowCoordinates(new $.Point(0, 0));
-        const bottomRight = this.imageToWindowCoordinates(this.getContentSize());
-        return new $.Point(bottomRight.x - topLeft.x, bottomRight.y - topLeft.y);
+        return this.viewport.viewportToViewerElementRectangle(this.getBounds()).getBoundingBox().getSize();
     },
 
     /**
@@ -1869,7 +1867,7 @@ $.extend($.TiledImage.prototype, $.EventSource.prototype, /** @lends OpenSeadrag
         }
 
         const numberOfTiles = this.source.getNumTiles(level);
-        const viewportCenter = this.viewport.pixelFromPoint(this.viewport.getCenter());
+        const viewportCenter = this.viewport.pixelFromPointNoRotate(this.viewport.getCenter());
         this._resetCoverage(this.coverage, level);
         this._resetCoverage(this.loadingCoverage, level);
 

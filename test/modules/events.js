@@ -1596,6 +1596,52 @@
     });
 
     // ----------
+    QUnit.test('Viewer: arrow keys pan along the screen axes after a rotation and flip', function(assert) {
+        const done = assert.async();
+        viewer.addOnceHandler('open', function() {
+            const viewport = viewer.viewport;
+            viewport.zoomTo(3, null, true);
+            viewport.setRotation(90, true);
+            viewport.setFlip(true);
+            const center = viewport.getCenter(true);
+            const event = {originalEvent: {code: 'ArrowRight'}};
+            viewer.addOnceHandler('pan', function(e) {
+                viewer.innerTracker.keyUpHandler(event);
+                const delta = viewport.deltaPixelsFromPoints(e.center.minus(center), true);
+                assert.ok(delta.x > 0, 'The viewport moves right');
+                Util.assessNumericValue(assert, delta.y, 0, 1e-8, 'No vertical movement');
+                done();
+            });
+            viewer.innerTracker.keyDownHandler(event);
+        });
+        viewer.open('/test/data/testpattern.dzi');
+    });
+
+    QUnit.test('Viewer: flipped canvas clicks report the pointer position in viewer pixels', function(assert) {
+        const done = assert.async();
+        viewer.addOnceHandler('open', function() {
+            const viewport = viewer.viewport;
+            const width = viewport.getContainerSize().x;
+            const pixel = new OpenSeadragon.Point(width / 4, 20);
+            const expected = viewport.pointFromPixel(new OpenSeadragon.Point(width - pixel.x, pixel.y), true);
+            viewport.setFlip(true);
+            viewer.addOnceHandler('canvas-click', function(event) {
+                event.preventDefaultAction = true;
+                assert.propEqual(event.position, pixel, 'The event uses the original mouse position');
+                Util.assertPointsEquals(assert, viewport.pointFromPixel(event.position, true), expected,
+                    1e-8, 'The click maps to the mirrored image point');
+                done();
+            });
+            viewer.innerTracker.clickHandler({
+                eventSource: viewer.innerTracker,
+                pointerType: 'mouse',
+                position: pixel.clone(),
+                quick: true
+            });
+        });
+        viewer.open('/test/data/testpattern.dzi');
+    });
+
     QUnit.test('Viewer: pinch zoom keeps the image point under the touch points', function (assert) {
         const done = assert.async();
         viewer.destroy();
@@ -1608,7 +1654,7 @@
         });
         const tracker = viewer.innerTracker;
 
-        function pinch(from, to) {
+        function pinch(from, to, sameFrame) {
             TouchUtil.reset();
             let touches = TouchUtil.start(
                 [from.x - from.radius, from.y],
@@ -1619,7 +1665,9 @@
                 const y = from.y + (to.y - from.y) * step / 9;
                 const radius = from.radius + (to.radius - from.radius) * step / 9;
                 touches[0] = TouchUtil.move(touches[0], x - radius, y);
-                viewer.viewport.update();
+                if (!sameFrame) {
+                    viewer.viewport.update();
+                }
                 touches[1] = TouchUtil.move(touches[1], x + radius, y);
                 viewer.viewport.update();
             }
@@ -1628,17 +1676,15 @@
         }
 
         function imagePointUnder(point) {
-            const containerWidth = viewer.viewport.getContainerSize().x;
-            const x = viewer.viewport.getFlip() ? containerWidth - point.x : point.x;
-            return viewer.viewport.pointFromPixel(new OpenSeadragon.Point(x, point.y), true);
+            return viewer.viewport.pointFromPixel(new OpenSeadragon.Point(point.x, point.y), true);
         }
 
-        function assertPinchFollowsTouchPoints(label) {
+        function assertPinchFollowsTouchPoints(label, sameFrame) {
             const size = viewer.viewport.getContainerSize();
             const from = { x: size.x / 2 - 40, y: size.y / 2, radius: 30 };
             const to = { x: size.x / 2 + 20, y: size.y / 2 + 10, radius: 60 };
             const before = imagePointUnder(from);
-            pinch(from, to);
+            pinch(from, to, sameFrame);
             const after = imagePointUnder(to);
             Util.assessNumericValue(assert, after.x, before.x, 1e-4, label + ': the image point under the touch points stays under them horizontally');
             Util.assessNumericValue(assert, after.y, before.y, 1e-4, label + ': the image point under the touch points stays under them vertically');
@@ -1652,6 +1698,9 @@
             viewer.viewport.goHome(true);
             viewer.viewport.setFlip(true);
             assertPinchFollowsTouchPoints('Flipped');
+
+            viewer.viewport.goHome(true);
+            assertPinchFollowsTouchPoints('Both fingers move in one frame', true);
 
             TouchUtil.resetTracker(tracker);
             done();

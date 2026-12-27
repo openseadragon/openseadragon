@@ -425,8 +425,7 @@ $.Viewport.prototype = {
      * including the space taken by margins, in viewport coordinates.
      */
     getBoundsWithMargins: function(current) {
-        return this.getBoundsNoRotateWithMargins(current).rotate(
-            -this.getRotation(current), this.getCenter(current));
+        return this.getBoundsNoRotateWithMargins(current).rotate(-this.getRotation(current));
     },
 
     /**
@@ -465,23 +464,7 @@ $.Viewport.prototype = {
             return centerTarget;
         }
 
-        const oldZoomPixel = this.pixelFromPoint(this.zoomPoint, true);
-
-        const zoom    = this.getZoom();
-        const width   = 1.0 / zoom;
-        const height  = width / this.getAspectRatio();
-        const bounds  = new $.Rect(
-            centerCurrent.x - width / 2.0,
-            centerCurrent.y - height / 2.0,
-            width,
-            height
-        );
-
-        const newZoomPixel = this._pixelFromPoint(this.zoomPoint, bounds);
-        const deltaZoomPixels = newZoomPixel.minus( oldZoomPixel ).rotate(-this.getRotation(true));
-        const deltaZoomPoints = deltaZoomPixels.divide( this._containerInnerSize.x * zoom );
-
-        return centerTarget.plus( deltaZoomPoints );
+        return centerTarget.plus(this._zoomPointDelta(centerCurrent, this.getZoom(true), this.getZoom()));
     },
 
     /**
@@ -899,6 +882,12 @@ $.Viewport.prototype = {
             this._adjustCenterSpringsForZoomPoint(function() {
                 _this.zoomSpring.resetTo(zoom);
             });
+            // Both fingers can send a move before the next frame. The next
+            // event needs the center that goes with the new zoom.
+            if (refPoint) {
+                this.centerSpringX.update();
+                this.centerSpringY.update();
+            }
         } else {
             this.zoomSpring.springTo(zoom);
         }
@@ -1186,7 +1175,7 @@ $.Viewport.prototype = {
     _rotateAboutPivot: function(degreesOrUseSpring){
         const useSpring = degreesOrUseSpring === true;
 
-        const delta = this.rotationPivot.minus(this.getCenter());
+        const delta = this.rotationPivot.minus(this.getBoundsNoRotateWithMargins().getCenter());
         this.centerSpringX.shiftBy(delta.x);
         this.centerSpringY.shiftBy(delta.y);
 
@@ -1202,19 +1191,20 @@ $.Viewport.prototype = {
         this.centerSpringY.shiftBy(rdelta.y);
     },
 
+    // Keep the reference point at the same pixel. Its offset from the center
+    // scales inversely with zoom, regardless of the rotation or flip.
+    _zoomPointDelta: function(center, oldZoom, newZoom) {
+        return this.zoomPoint.minus(center).times(1 - oldZoom / newZoom);
+    },
+
     // private
     _adjustCenterSpringsForZoomPoint: function(zoomSpringHandler) {
         if (this.zoomPoint) {
-            const oldZoomPixel = this.pixelFromPoint(this.zoomPoint, true);
+            const oldZoom = this.getZoom(true);
             zoomSpringHandler();
-            const newZoomPixel = this.pixelFromPoint(this.zoomPoint, true);
-
-            const deltaZoomPixels = newZoomPixel.minus(oldZoomPixel);
-            const deltaZoomPoints = this.deltaPointsFromPixels(
-                deltaZoomPixels, true);
-
-            this.centerSpringX.shiftBy(deltaZoomPoints.x);
-            this.centerSpringY.shiftBy(deltaZoomPoints.y);
+            const delta = this._zoomPointDelta(this.getCenter(true), oldZoom, this.getZoom(true));
+            this.centerSpringX.shiftBy(delta.x);
+            this.centerSpringY.shiftBy(delta.y);
 
             if (this.zoomSpring.isAtTargetValue()) {
                 this.zoomPoint = null;
@@ -1226,8 +1216,8 @@ $.Viewport.prototype = {
 
     /**
      * Convert a delta (translation vector) from viewport coordinates to pixels
-     * coordinates. This method does not take rotation into account.
-     * Consider using deltaPixelsFromPoints if you need to account for rotation.
+     * coordinates. This method ignores rotation and flipping.
+     * Consider using deltaPixelsFromPoints to include rotation and flipping.
      * @param {OpenSeadragon.Point} deltaPoints - The translation vector to convert.
      * @param {Boolean} [current=false] - Pass true for the current location;
      * defaults to false (target location).
@@ -1248,15 +1238,16 @@ $.Viewport.prototype = {
      * @returns {OpenSeadragon.Point}
      */
     deltaPixelsFromPoints: function(deltaPoints, current) {
-        return this.deltaPixelsFromPointsNoRotate(
+        const pixels = this.deltaPixelsFromPointsNoRotate(
             deltaPoints.rotate(this.getRotation(current)),
             current);
+        return this._flipPixel(pixels, 0);
     },
 
     /**
      * Convert a delta (translation vector) from pixels coordinates to viewport
-     * coordinates. This method does not take rotation into account.
-     * Consider using deltaPointsFromPixels if you need to account for rotation.
+     * coordinates. This method ignores rotation and flipping.
+     * Consider using deltaPointsFromPixels to include rotation and flipping.
      * @param {OpenSeadragon.Point} deltaPixels - The translation vector to convert.
      * @param {Boolean} [current=false] - Pass true for the current location;
      * defaults to false (target location).
@@ -1277,37 +1268,21 @@ $.Viewport.prototype = {
      * @returns {OpenSeadragon.Point}
      */
     deltaPointsFromPixels: function(deltaPixels, current) {
-        return this.deltaPointsFromPixelsNoRotate(deltaPixels, current)
+        return this.deltaPointsFromPixelsNoRotate(this._flipPixel(deltaPixels, 0), current)
             .rotate(-this.getRotation(current));
     },
 
     /**
      * Convert viewport coordinates to pixels coordinates.
-     * This method does not take rotation into account.
-     * Consider using pixelFromPoint if you need to account for rotation.
+     * This method ignores rotation and flipping.
+     * Consider using pixelFromPoint to include rotation and flipping.
      * @param {OpenSeadragon.Point} point the viewport coordinates
      * @param {Boolean} [current=false] - Pass true for the current location;
      * defaults to false (target location).
      * @returns {OpenSeadragon.Point}
      */
     pixelFromPointNoRotate: function(point, current) {
-        return this._pixelFromPointNoRotate(
-            point, this.getBoundsNoRotate(current));
-    },
-
-    /**
-     * Convert viewport coordinates to pixel coordinates.
-     * @param {OpenSeadragon.Point} point the viewport coordinates
-     * @param {Boolean} [current=false] - Pass true for the current location;
-     * defaults to false (target location).
-     * @returns {OpenSeadragon.Point}
-     */
-    pixelFromPoint: function(point, current) {
-        return this._pixelFromPoint(point, this.getBoundsNoRotate(current));
-    },
-
-    // private
-    _pixelFromPointNoRotate: function(point, bounds) {
+        const bounds = this.getBoundsNoRotate(current);
         return point.minus(
             bounds.getTopLeft()
         ).times(
@@ -1317,17 +1292,29 @@ $.Viewport.prototype = {
         );
     },
 
-    // private
-    _pixelFromPoint: function(point, bounds) {
-        return this._pixelFromPointNoRotate(
-            point.rotate(this.getRotation(true), this.getCenter(true)),
-            bounds);
+    /**
+     * Convert viewport coordinates to viewer pixels, including rotation and flipping.
+     * @param {OpenSeadragon.Point} point the viewport coordinates
+     * @param {Boolean} [current=false] - Pass true for the current location;
+     * defaults to false (target location).
+     * @returns {OpenSeadragon.Point}
+     */
+    pixelFromPoint: function(point, current) {
+        // The drawers rotate around the canvas center, including the margins.
+        const pixel = this.pixelFromPointNoRotate(point, current);
+        return this._flipPixel(pixel.rotate(this.getRotation(current), this.containerSize.divide(2)));
+    },
+
+    // The drawer mirrors the entire viewer after rotation. For a displacement
+    // only the direction changes, so its reflection uses a width of zero.
+    _flipPixel: function(pixel, width = this.containerSize.x) {
+        return this.flipped ? new $.Point(width - pixel.x, pixel.y) : pixel;
     },
 
     /**
      * Convert pixel coordinates to viewport coordinates.
-     * This method does not take rotation into account.
-     * Consider using pointFromPixel if you need to account for rotation.
+     * This method ignores rotation and flipping.
+     * Consider using pointFromPixel to include rotation and flipping.
      * @param {OpenSeadragon.Point} pixel Pixel coordinates
      * @param {Boolean} [current=false] - Pass true for the current location;
      * defaults to false (target location).
@@ -1345,17 +1332,15 @@ $.Viewport.prototype = {
     },
 
     /**
-     * Convert pixel coordinates to viewport coordinates.
+     * Convert viewer pixels to viewport coordinates, undoing the flip before rotation.
      * @param {OpenSeadragon.Point} pixel Pixel coordinates
      * @param {Boolean} [current=false] - Pass true for the current location;
      * defaults to false (target location).
      * @returns {OpenSeadragon.Point}
      */
     pointFromPixel: function(pixel, current) {
-        return this.pointFromPixelNoRotate(pixel, current).rotate(
-            -this.getRotation(current),
-            this.getCenter(current)
-        );
+        const unrotated = this._flipPixel(pixel).rotate(-this.getRotation(current), this.containerSize.divide(2));
+        return this.pointFromPixelNoRotate(unrotated, current);
     },
 
     // private
@@ -1630,11 +1615,7 @@ $.Viewport.prototype = {
      * @returns {OpenSeadragon.Rect} the converted rectangle
      */
     viewerElementToViewportRectangle: function(rectangle) {
-        return $.Rect.fromSummits(
-            this.pointFromPixel(rectangle.getTopLeft(), true),
-            this.pointFromPixel(rectangle.getTopRight(), true),
-            this.pointFromPixel(rectangle.getBottomLeft(), true)
-        );
+        return this._convertRectangle(rectangle, this.pointFromPixel);
     },
 
     /**
@@ -1644,11 +1625,16 @@ $.Viewport.prototype = {
      * @returns {OpenSeadragon.Rect} the converted rectangle
      */
     viewportToViewerElementRectangle: function(rectangle) {
-        return $.Rect.fromSummits(
-            this.pixelFromPoint(rectangle.getTopLeft(), true),
-            this.pixelFromPoint(rectangle.getTopRight(), true),
-            this.pixelFromPoint(rectangle.getBottomLeft(), true)
-        );
+        return this._convertRectangle(rectangle, this.pixelFromPoint);
+    },
+
+    // Reflection reverses the winding of the three corners used by fromSummits.
+    _convertRectangle: function(rectangle, convert) {
+        const topLeft = convert.call(this, rectangle.getTopLeft(), true);
+        const topRight = convert.call(this, rectangle.getTopRight(), true);
+        return this.flipped ?
+            $.Rect.fromSummits(topRight, topLeft, convert.call(this, rectangle.getBottomRight(), true)) :
+            $.Rect.fromSummits(topLeft, topRight, convert.call(this, rectangle.getBottomLeft(), true));
     },
 
     /**

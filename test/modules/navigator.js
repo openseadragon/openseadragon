@@ -1033,6 +1033,29 @@
         viewer.addHandler('open', openHandler);
     });
 
+    QUnit.test('navigator clicks use the position inside the canvas border', function(assert) {
+        const done = assert.async();
+        viewer = OpenSeadragon({
+            id: 'example',
+            prefixUrl: '/build/openseadragon/images/',
+            tileSources: '/test/data/testpattern.dzi',
+            showNavigator: true
+        });
+        const nav = viewer.navigator;
+        nav.world.addOnceHandler('add-item', function() {
+            viewer.viewport.zoomTo(3, null, true);
+            const size = nav.viewport.getContainerSize();
+            const point = new OpenSeadragon.Point(size.x * 0.4, size.y / 2);
+            const expected = nav.viewport.pointFromPixel(point, true);
+            viewer.viewport.setFlip(true);
+            const click = new OpenSeadragon.Point(size.x - point.x + nav.element.clientLeft, point.y + nav.element.clientTop);
+            nav.innerTracker.clickHandler({position: click, quick: true});
+            Util.assertPointsEquals(assert, viewer.viewport.getCenter(), expected, 1e-8,
+                'The mirrored click centers the main viewer on the image point');
+            done();
+        });
+    });
+
     QUnit.test('Viewer options transmitted to navigator', function(assert) {
         const done = assert.async();
         viewer = OpenSeadragon({

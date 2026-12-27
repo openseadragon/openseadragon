@@ -3701,10 +3701,6 @@ function onCanvasClick( event ) {
     if ( !haveKeyboardFocus ) {
         this.canvas.focus();
     }
-    if(this.viewport.flipped){
-        event.position.x = this.viewport.getContainerSize().x - event.position.x;
-    }
-
     const canvasClickEventArgs = {
         tracker: event.eventSource,
         position: event.position,
@@ -3853,10 +3849,6 @@ function onCanvasDrag( event ) {
             if( !this.panVertical ){
                 event.delta.y = 0;
             }
-            if(this.viewport.flipped){
-                event.delta.x = -event.delta.x;
-            }
-
             if( this.constrainDuringPan ){
                 const delta = this.viewport.deltaPointsFromPixels( event.delta.negate() );
 
@@ -4201,13 +4193,8 @@ function onCanvasPinch( event ) {
 
     if ( this.viewport ) {
         let gestureSettings = this.gestureSettingsByDeviceType( event.pointerType );
-        const center = event.center.clone();
-        const lastCenter = event.lastCenter.clone();
-        if (this.viewport.flipped) {
-            const containerWidth = this.viewport.getContainerSize().x;
-            center.x = containerWidth - center.x;
-            lastCenter.x = containerWidth - lastCenter.x;
-        }
+        const center = event.center;
+        const lastCenter = event.lastCenter;
         if ( gestureSettings.pinchToZoom &&
                     (!canvasPinchEventArgs.preventDefaultPanAction || !canvasPinchEventArgs.preventDefaultZoomAction) ) {
             if ( gestureSettings.zoomToRefPoint && !canvasPinchEventArgs.preventDefaultPanAction ) {
@@ -4330,10 +4317,6 @@ function onCanvasScroll( event ) {
          this.raiseEvent('canvas-scroll', canvasScrollEventArgs );
 
         if ( !canvasScrollEventArgs.preventDefaultAction && this.viewport ) {
-            if(this.viewport.flipped){
-                event.position.x = this.viewport.getContainerSize().x - event.position.x;
-            }
-
             gestureSettings = this.gestureSettingsByDeviceType( event.pointerType );
             if ( gestureSettings.scrollToZoom ) {
                 if ( allowPageScroll ) {
@@ -4487,10 +4470,6 @@ function handleNavKeys(viewer) {
         return viewer._activeActions[action] || viewer._navActionVirtuallyHeld[action];
     }
 
-    // Use the viewer's configured pan amount
-    const pixels = viewer.pixelsPerArrowPress / 10;
-    const panDelta = viewer.viewport.deltaPointsFromPixels(new OpenSeadragon.Point(pixels, pixels));
-
     // 1. Zoom actions (priority: zoom disables pan)
     if (isDown('zoomIn')) {
         viewer.viewport.zoomBy(1.01, null, true);
@@ -4503,30 +4482,32 @@ function handleNavKeys(viewer) {
         return;
     }
 
-    // 2. Pan actions
+    // 2. Resolve the pressed keys in screen pixels before converting the displacement.
+    const pixels = viewer.pixelsPerArrowPress / 10;
     let dx = 0;
     let dy = 0;
 
     if (!viewer.preventVerticalPan) {
         if (isDown('panUp')) {
-            dy -= panDelta.y;
+            dy -= pixels;
         }
         if (isDown('panDown')) {
-            dy += panDelta.y;
+            dy += pixels;
         }
     }
 
     if (!viewer.preventHorizontalPan) {
         if (isDown('panLeft')) {
-            dx -= panDelta.x;
+            dx -= pixels;
         }
         if (isDown('panRight')) {
-            dx += panDelta.x;
+            dx += pixels;
         }
     }
 
     if (dx !== 0 || dy !== 0) {
-        viewer.viewport.panBy(new OpenSeadragon.Point(dx, dy), true);
+        const delta = viewer.viewport.deltaPointsFromPixels(new $.Point(dx, dy));
+        viewer.viewport.panBy(delta, true);
         viewer.viewport.applyConstraints();
     }
 }
