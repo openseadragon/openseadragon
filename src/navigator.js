@@ -552,10 +552,9 @@ function onCanvasClick( event ) {
    this.viewer.raiseEvent('navigator-click', canvasClickEventArgs);
 
    if ( !canvasClickEventArgs.preventDefaultAction && event.quick && this.viewer.viewport && (this.panVertical || this.panHorizontal)) {
-    if(this.viewer.viewport.flipped) {
-      event.position.x = this.viewport.getContainerSize().x - event.position.x;
-    }
-    const target = this.viewport.pointFromPixel(event.position);
+    // The tracker includes the navigator border, while viewport pixels start at the canvas.
+    const offset = $.getElementOffset(this.canvas).minus($.getElementOffset(this.element));
+    const target = this.viewport.pointFromPixel(event.position.minus(offset));
     if (!this.panVertical) {
       // perform only horizonal pan
       target.y = this.viewer.viewport.getCenter(true).y;
@@ -610,10 +609,6 @@ function onCanvasDrag( event ) {
         }
         if( !this.panVertical ){
             event.delta.y = 0;
-        }
-
-        if(this.viewer.viewport.flipped){
-            event.delta.x = -event.delta.x;
         }
 
         this.viewer.viewport.panBy(

@@ -334,14 +334,16 @@
                     const boundingBox = this._getBoundingBox(rect, viewport.getRotation(true));
                     position = boundingBox.getTopLeft();
                     size = boundingBox.getSize();
+                    if (viewport.flipped) {
+                        // CSS reflects around the expanded box's placement point.
+                        // Mirror the shift from the original anchor as well.
+                        position.x += 2 * (this._getPlacementPoint(rect).x - this._getPlacementPoint(boundingBox).x);
+                    }
                 } else {
                     rotate = viewport.getRotation(true);
                 }
             }
 
-            if (viewport.flipped) {
-                position.x = (viewport.getContainerSize().x - position.x);
-            }
             return {
                 position: position,
                 size: size,
@@ -484,14 +486,10 @@
                 if (this.width === null || this.height === null) {
                     return bounds;
                 }
-                // It is easier to just compute the position and size and
-                // convert to viewport coordinates.
-                const positionAndSize = this._getOverlayPositionAndSize(viewport);
-                return viewport.viewerElementToViewportRectangle(new $.Rect(
-                    positionAndSize.position.x,
-                    positionAndSize.position.y,
-                    positionAndSize.size.x,
-                    positionAndSize.size.y));
+                // Compute the axis-aligned box in the rotated view, then
+                // rotate it back around the same anchor in viewport coordinates.
+                const degrees = viewport.getRotation(true);
+                return this._getBoundingBox(bounds, degrees).rotate(-degrees, this._getPlacementPoint(bounds));
             }
 
             // NO_ROTATION case

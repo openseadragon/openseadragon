@@ -642,6 +642,54 @@
     });
 
     // ----------
+    QUnit.test('a centered overlay stays on its anchor in a flipped viewport', function(assert) {
+        const done = assert.async();
+        viewer = OpenSeadragon({
+            id: 'example-overlays',
+            prefixUrl: '/build/openseadragon/images/',
+            tileSources: '/test/data/testpattern.dzi'
+        });
+        viewer.addOnceHandler('open', function() {
+            const point = new OpenSeadragon.Point(0.25, 0.5);
+            const pixel = viewer.viewport.pixelFromPoint(point, true);
+            viewer.viewport.setFlip(true);
+            viewer.addOverlay('fixed-overlay', point, OpenSeadragon.Placement.CENTER);
+            const box = document.getElementById('fixed-overlay').getBoundingClientRect();
+            const canvas = viewer.canvas.getBoundingClientRect();
+            Util.assessNumericValue(assert, box.left + box.width / 2, canvas.right - pixel.x,
+                epsilon, 'Overlay center follows the flipped image');
+            done();
+        });
+    });
+
+    QUnit.test('flipping a rotated bounding box mirrors its extent and preserves viewport bounds', function(assert) {
+        const done = assert.async();
+        viewer = OpenSeadragon({
+            id: 'example-overlays',
+            prefixUrl: '/build/openseadragon/images/',
+            tileSources: '/test/data/testpattern.dzi'
+        });
+        viewer.addOnceHandler('open', function() {
+            viewer.viewport.setRotation(37, true);
+            const element = document.createElement('div');
+            viewer.addOverlay({
+                element: element,
+                location: new OpenSeadragon.Rect(0.3, 0.4, 0.2, 0.1),
+                rotationMode: OpenSeadragon.OverlayRotationMode.BOUNDING_BOX
+            });
+            const overlay = viewer.getOverlayById(element);
+            const box = element.getBoundingClientRect();
+            const bounds = overlay.getBounds(viewer.viewport);
+            const canvas = viewer.canvas.getBoundingClientRect();
+            viewer.viewport.setFlip(true);
+            overlay.drawHTML(viewer.overlaysContainer, viewer.viewport);
+            Util.assessNumericValue(assert, element.getBoundingClientRect().left - canvas.left,
+                canvas.right - box.right, epsilon, 'The right edge mirrors onto the left');
+            Util.assertRectangleEquals(assert, overlay.getBounds(viewer.viewport), bounds, 1e-8, 'Viewport bounds');
+            done();
+        });
+    });
+
     QUnit.test('overlays appear immediately', function(assert) {
         const done = assert.async();
         assert.equal($('#immediate-overlay0').length, 0, 'overlay 0 does not exist');

@@ -326,6 +326,10 @@ class CanvasDrawer extends OpenSeadragon.DrawerBase{
                     tiledImage.getClippedBounds(true))
                     .getIntegerBoundingBox();
 
+                // The sketch canvas is composited into the flipped main context.
+                if (this.viewport.getFlip()) {
+                    bounds.x = this.viewport.getContainerSize().x - bounds.x - bounds.width;
+                }
                 bounds = bounds.times($.pixelDensityRatio);
             }
             this._clear(true, bounds);
