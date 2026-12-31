@@ -1659,4 +1659,72 @@
         viewer.open('/test/data/testpattern.dzi');
     });
 
+    // ----------
+    QUnit.test('MouseTracker: releasing the primary button while another button is held ends the drag', function (assert) {
+        const MouseTracker = OpenSeadragon.MouseTracker;
+        const subscribeEvents = MouseTracker.subscribeEvents;
+        const havePointerEvents = MouseTracker.havePointerEvents;
+        // The legacy mouse shim turns pointer events off, but chorded buttons only exist with them
+        MouseTracker.subscribeEvents = ['pointerdown', 'pointerup', 'pointermove'];
+        MouseTracker.havePointerEvents = true;
+
+        const element = $('<div style="width: 100px; height: 100px"></div>').appendTo('#qunit-fixture')[0];
+        const counts = {};
+        const count = name => () => {
+            counts[name] = (counts[name] || 0) + 1;
+        };
+        const tracker = new MouseTracker({
+            element: element,
+            pressHandler: count('press'),
+            releaseHandler: count('release'),
+            nonPrimaryReleaseHandler: count('nonPrimaryRelease'),
+            dragHandler: count('drag'),
+            dragEndHandler: count('dragEnd')
+        });
+        const fire = (type, button, buttons, x) => {
+            element.dispatchEvent(new PointerEvent(type, {
+                bubbles: true,
+                cancelable: true,
+                pointerId: 1,
+                pointerType: 'mouse',
+                isPrimary: true,
+                button: button,
+                buttons: buttons,
+                clientX: element.getBoundingClientRect().left + x,
+                clientY: element.getBoundingClientRect().top + 10
+            }));
+        };
+
+        try {
+            fire('pointerdown', 0, 1, 10);
+            fire('pointermove', -1, 1, 20);
+            fire('pointermove', 2, 3, 20);
+            fire('pointermove', 0, 2, 20);
+            assert.deepEqual(Object.assign({}, counts), {press: 1, drag: 2, release: 1, dragEnd: 1},
+                'Releasing the primary button first releases and ends the drag');
+
+            fire('pointermove', -1, 2, 30);
+            fire('pointerup', 2, 0, 30);
+            assert.deepEqual(Object.assign({}, counts), {press: 1, drag: 2, release: 1, dragEnd: 1, nonPrimaryRelease: 1},
+                'Releasing the other button afterwards does not release or drag again');
+            assert.equal(tracker.getActivePointersListByType('mouse').contacts, 0, 'No contact is left');
+
+            for (const name in counts) {
+                delete counts[name];
+            }
+            fire('pointerdown', 0, 1, 10);
+            fire('pointermove', -1, 1, 20);
+            fire('pointermove', 2, 3, 20);
+            fire('pointermove', 2, 1, 20);
+            fire('pointermove', -1, 1, 30);
+            fire('pointerup', 0, 0, 30);
+            assert.deepEqual(Object.assign({}, counts), {press: 1, drag: 4, release: 1, dragEnd: 1},
+                'Releasing the other button first leaves the drag running until the primary button is released');
+        } finally {
+            tracker.destroy();
+            MouseTracker.subscribeEvents = subscribeEvents;
+            MouseTracker.havePointerEvents = havePointerEvents;
+        }
+    });
+
 } )();
