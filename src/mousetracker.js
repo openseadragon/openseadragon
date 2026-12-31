@@ -2756,6 +2756,13 @@
     function handlePointerMove( tracker, event ) {
         // Pointer changed coordinates, button state, pressure, tilt, or contact geometry (e.g. width and height)
 
+        // Releasing the primary button while another button is held fires pointermove instead of pointerup
+        if (event.type === 'pointermove' && event.pointerType === 'mouse' && event.button === 0 && (event.buttons & 1) === 0 &&
+                tracker.getActivePointersListByType('mouse').contacts > 0) {
+            handlePointerUp(tracker, event);
+            return;
+        }
+
         const gPoint = {
             id: getPointerId( event ),
             type: getPointerType( event ),
