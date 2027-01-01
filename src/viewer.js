@@ -904,7 +904,11 @@ $.extend( $.Viewer.prototype, $.EventSource.prototype, $.ControlDock.prototype, 
                 // should probably be at the options level, not the tileSource level.
                 if (options.tileSource.overlays) {
                     for (let i = 0; i < options.tileSource.overlays.length; i++) {
-                        _this.addOverlay(options.tileSource.overlays[i]);
+                        const overlay = $.extend({}, options.tileSource.overlays[i]);
+                        if (event.item) {
+                            overlay.tiledImage = event.item;
+                        }
+                        _this.addOverlay(overlay);
                     }
                 }
 
@@ -3343,11 +3347,14 @@ function getOverlayObject( viewer, overlay ) {
         let x = overlay.x;
         let y = overlay.y;
         if (overlay.px !== undefined) {
-            const rect = viewer.viewport.imageToViewportRectangle(new $.Rect(
-                overlay.px,
-                overlay.py,
-                width || 0,
-                height || 0));
+            // Pixel coordinates on a tile source belong to that image, not to
+            // the combined bounds of all images in the world.
+            const rect = (overlay.tiledImage || viewer.viewport)
+                .imageToViewportRectangle(new $.Rect(
+                    overlay.px,
+                    overlay.py,
+                    width || 0,
+                    height || 0), true);
             x = rect.x;
             y = rect.y;
             width = width !== undefined ? rect.width : undefined;
