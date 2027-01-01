@@ -1221,4 +1221,84 @@
             done();
         });
     });
+
+    QUnit.test('Pixel overlays on tile sources use their own image coordinates', function(assert) {
+        const done = assert.async();
+        viewer = OpenSeadragon({
+            id: 'example-overlays',
+            prefixUrl: '/build/openseadragon/images/',
+            tileSources: [{
+                    Image: {
+                        xmlns: "http://schemas.microsoft.com/deepzoom/2008",
+                        Url: "/test/data/testpattern_files/",
+                        Format: "jpg",
+                        Overlap: "1",
+                        TileSize: "254",
+                        Size: {
+                            Width: 1000,
+                            Height: 1000
+                        }
+                    },
+                    overlays: [{
+                        px: 100,
+                        py: 200,
+                        width: 50,
+                        height: 60,
+                        id: 'first-image-overlay'
+                    }]
+                }, {
+                    Image: {
+                        xmlns: "http://schemas.microsoft.com/deepzoom/2008",
+                        Url: "/test/data/tall_files/",
+                        Format: "jpg",
+                        Overlap: "1",
+                        TileSize: "254",
+                        Size: {
+                            Width: 500,
+                            Height: 2000
+                        }
+                    },
+                    overlays: [{
+                        px: 100,
+                        py: 200,
+                        width: 50,
+                        height: 60,
+                        id: 'second-image-overlay'
+                    }]
+                }],
+            springStiffness: 100 // Faster animation = faster tests
+        });
+
+        viewer.addOnceHandler('open', function() {
+            waitForViewer(function() {
+                const firstImage = viewer.world.getItemAt(0);
+                const secondImage = viewer.world.getItemAt(1);
+                const firstOverlay = viewer.getOverlayById('first-image-overlay');
+                const secondOverlay = viewer.getOverlayById('second-image-overlay');
+
+                const firstExpected = firstImage.imageToViewportRectangle(
+                    new OpenSeadragon.Rect(100, 200, 50, 60));
+                const secondExpected = secondImage.imageToViewportRectangle(
+                    new OpenSeadragon.Rect(100, 200, 50, 60));
+
+                Util.assessNumericValue(assert, firstOverlay.position.x,
+                    firstExpected.x, 0.0001, "First overlay x should use its own image.");
+                Util.assessNumericValue(assert, firstOverlay.position.y,
+                    firstExpected.y, 0.0001, "First overlay y should use its own image.");
+                Util.assessNumericValue(assert, firstOverlay.width,
+                    firstExpected.width, 0.0001, "First overlay width should use its own image.");
+
+                Util.assessNumericValue(assert, secondOverlay.position.x,
+                    secondExpected.x, 0.0001, "Second overlay x should use its own image.");
+                Util.assessNumericValue(assert, secondOverlay.position.y,
+                    secondExpected.y, 0.0001, "Second overlay y should use its own image.");
+                Util.assessNumericValue(assert, secondOverlay.width,
+                    secondExpected.width, 0.0001, "Second overlay width should use its own image.");
+
+                assert.notOk(testLog.error.contains('[Viewport.imageToViewportRectangle]'),
+                    "Per-tileSource overlays should not trigger the multi-image warning.");
+                done();
+            });
+        });
+    });
 })();
